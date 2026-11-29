@@ -10,6 +10,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { format } from 'date-fns';
 import { arSA } from 'date-fns/locale';
 import { useSignedPatientImages } from '@/hooks/use-signed-patient-images';
+import { formatPatientAge } from '@/lib/utils';
 
 
 interface PatientCardProps {
@@ -46,10 +47,12 @@ export function PatientCard({ patient, onEdit, onDelete }: PatientCardProps) {
       <CardContent className="p-4 space-y-2">
         <CardTitle className="text-lg text-primary">{patient.name}</CardTitle>
         <CardDescription className="text-sm text-muted-foreground">
-          <div className="flex items-center gap-2">
-            <User className="h-4 w-4" />
-            <span>العمر: {patient.age} سنة</span>
-          </div>
+          {formatPatientAge(patient.age) ? (
+            <div className="flex items-center gap-2">
+              <User className="h-4 w-4" />
+              <span>العمر: {formatPatientAge(patient.age)}</span>
+            </div>
+          ) : null}
           <div className="flex items-center gap-2">
             <Phone className="h-4 w-4" />
             <span dir="ltr">{patient.phone}</span>

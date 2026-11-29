@@ -184,4 +184,34 @@ export function buildWhatsAppUrl({
   return `https://wa.me/${formattedPhone}?text=${encodeURIComponent(message)}`;
 }
 
+/**
+ * Validates that a patient age is a finite positive number (> 0).
+ * Returns null when missing, null, undefined, 0, or non-numeric.
+ */
+export function getValidPatientAge(age: unknown): number | null {
+  if (age === null || age === undefined || age === '') {
+    return null;
+  }
+  const numericAge = typeof age === 'number' ? age : Number(String(age).trim());
+  if (!Number.isFinite(numericAge) || numericAge <= 0) {
+    return null;
+  }
+  return numericAge;
+}
 
+/**
+ * Formats patient age in Arabic:
+ * - Valid age > 0: "<age> سنوات" for 3..10, "<age> سنة" otherwise (or raw number if includeUnit = false)
+ * - Missing / null / undefined / 0: "" (empty string)
+ */
+export function formatPatientAge(age: unknown, includeUnit = true): string {
+  const validAge = getValidPatientAge(age);
+  if (validAge === null) {
+    return '';
+  }
+  if (!includeUnit) {
+    return String(validAge);
+  }
+  const unit = validAge >= 3 && validAge <= 10 ? 'سنوات' : 'سنة';
+  return `${validAge} ${unit}`;
+}

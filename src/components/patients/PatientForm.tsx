@@ -13,6 +13,7 @@ import { useToast } from '@/hooks/use-toast';
 import type { Patient } from '@/lib/types';
 import { addPatient, updatePatient, uploadPatientImage } from '@/lib/api';
 import { useSignedPatientImages } from '@/hooks/use-signed-patient-images';
+import { getValidPatientAge } from '@/lib/utils';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Loader2, X, CalendarPlus } from 'lucide-react';
 
@@ -64,7 +65,7 @@ export function PatientForm({ patient, onSuccess, setOpen }: PatientFormProps) {
     resolver: zodResolver(patientSchema),
     defaultValues: {
       name: patient?.name || '',
-      age: patient?.age || ('' as any),
+      age: getValidPatientAge(patient?.age) ?? ('' as any),
       phone: patient?.phone || '',
       imageFiles: undefined,
     },
@@ -76,7 +77,7 @@ export function PatientForm({ patient, onSuccess, setOpen }: PatientFormProps) {
     if (patient) {
         reset({
             name: patient.name,
-            age: patient.age,
+            age: getValidPatientAge(patient.age) ?? ('' as any),
             phone: patient.phone,
             imageFiles: undefined,
         });

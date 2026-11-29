@@ -17,12 +17,20 @@ import {
   X,
   ChevronRight,
   ChevronLeft,
+  ArrowUp,
+  ArrowDown,
+  ArrowUpDown,
 } from 'lucide-react';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { PatientForm } from '@/components/patients/PatientForm';
 import type { Appointment, Patient } from '@/lib/types';
-import { getPatientsPaginated, deletePatient as apiDeletePatient } from '@/lib/api';
-import { buildWhatsAppUrl } from '@/lib/utils';
+import {
+  getPatientsPaginated,
+  deletePatient as apiDeletePatient,
+  type PatientSortBy,
+  type SortOrder,
+} from '@/lib/api';
+import { buildWhatsAppUrl, formatPatientAge } from '@/lib/utils';
 import { useToast } from '@/hooks/use-toast';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -115,6 +123,8 @@ export default function PatientsPage() {
   const [pageSize, setPageSize] = React.useState<number>(50);
   const [searchTerm, setSearchTerm] = React.useState('');
   const [debouncedSearchTerm, setDebouncedSearchTerm] = React.useState('');
+  const [sortBy, setSortBy] = React.useState<PatientSortBy>('created_at');
+  const [sortOrder, setSortOrder] = React.useState<SortOrder>('desc');
 
   const [isFormOpen, setIsFormOpen] = React.useState(false);
   const [patientToDelete, setPatientToDelete] = React.useState<Patient | null>(null);
@@ -168,7 +178,13 @@ export default function PatientsPage() {
   }, [searchTerm]);
 
   const fetchPatientsPage = React.useCallback(
-    async (targetPage = currentPage, targetPageSize = pageSize, targetSearch = debouncedSearchTerm) => {
+    async (
+      targetPage = currentPage,
+      targetPageSize = pageSize,
+      targetSearch = debouncedSearchTerm,
+      targetSortBy = sortBy,
+      targetSortOrder = sortOrder
+    ) => {
       const requestId = ++latestRequestIdRef.current;
 
       if (hasLoadedRef.current) {
@@ -182,6 +198,8 @@ export default function PatientsPage() {
           page: targetPage,
           pageSize: targetPageSize,
           searchTerm: targetSearch,
+          sortBy: targetSortBy,
+          sortOrder: targetSortOrder,
         });
 
         if (requestId !== latestRequestIdRef.current) return;
@@ -207,12 +225,12 @@ export default function PatientsPage() {
         }
       }
     },
-    [currentPage, pageSize, debouncedSearchTerm, toast]
+    [currentPage, pageSize, debouncedSearchTerm, sortBy, sortOrder, toast]
   );
 
   React.useEffect(() => {
-    fetchPatientsPage(currentPage, pageSize, debouncedSearchTerm);
-  }, [fetchPatientsPage, currentPage, pageSize, debouncedSearchTerm]);
+    fetchPatientsPage(currentPage, pageSize, debouncedSearchTerm, sortBy, sortOrder);
+  }, [fetchPatientsPage, currentPage, pageSize, debouncedSearchTerm, sortBy, sortOrder]);
 
   // Clear temporary full-print override after browser print finishes
   React.useEffect(() => {
@@ -264,7 +282,7 @@ export default function PatientsPage() {
       setIsDeleteAlertOpen(false);
       setPatientToDelete(null);
 
-      await fetchPatientsPage(currentPage, pageSize, debouncedSearchTerm);
+      await fetchPatientsPage(currentPage, pageSize, debouncedSearchTerm, sortBy, sortOrder);
     } catch (error) {
       console.error("Delete patient error:", error);
       toast({
@@ -284,6 +302,8 @@ export default function PatientsPage() {
     currentPage,
     pageSize,
     debouncedSearchTerm,
+    sortBy,
+    sortOrder,
   ]);
 
   const handleFormSuccess = React.useCallback(
@@ -298,10 +318,10 @@ export default function PatientsPage() {
       if (currentPage !== 1) {
         setCurrentPage(1);
       } else {
-        fetchPatientsPage(1, pageSize, debouncedSearchTerm);
+        fetchPatientsPage(1, pageSize, debouncedSearchTerm, sortBy, sortOrder);
       }
     },
-    [currentPage, fetchPatientsPage, pageSize, debouncedSearchTerm]
+    [currentPage, fetchPatientsPage, pageSize, debouncedSearchTerm, sortBy, sortOrder]
   );
 
   const handlePatientImagesUpdate = React.useCallback((updatedPatient: Patient) => {
@@ -321,6 +341,33 @@ export default function PatientsPage() {
       setCurrentPage(1);
     }
   }, []);
+
+  const handleSortChange = React.useCallback(
+    (column: PatientSortBy) => {
+      if (sortBy === column) {
+        setSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+      } else {
+        setSortBy(column);
+        setSortOrder(column === 'name' ? 'asc' : 'desc');
+      }
+      setCurrentPage(1);
+    },
+    [sortBy]
+  );
+
+  const renderSortIcon = React.useCallback(
+    (column: PatientSortBy) => {
+      if (sortBy !== column) {
+        return <ArrowUpDown className="h-3.5 w-3.5 text-muted-foreground/70 shrink-0" />;
+      }
+      return sortOrder === 'asc' ? (
+        <ArrowUp className="h-3.5 w-3.5 text-primary shrink-0" />
+      ) : (
+        <ArrowDown className="h-3.5 w-3.5 text-primary shrink-0" />
+      );
+    },
+    [sortBy, sortOrder]
+  );
 
   const handlePrintReady = React.useCallback((patientsToPrint: Patient[], scopeLabel?: string) => {
     setPrintPayload({ patients: patientsToPrint, scopeLabel });
@@ -401,7 +448,9 @@ export default function PatientsPage() {
             <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
               <Button
                 type="button"
-                onClick={() => fetchPatientsPage(safeCurrentPage, pageSize, debouncedSearchTerm)}
+                onClick={() =>
+                  fetchPatientsPage(safeCurrentPage, pageSize, debouncedSearchTerm, sortBy, sortOrder)
+                }
                 variant="outline"
                 size="sm"
                 disabled={isLoading || isRefreshing}
@@ -449,7 +498,7 @@ export default function PatientsPage() {
                   <TableHead className="min-w-[180px] text-right">الاسم</TableHead>
                   <TableHead className="w-[96px] text-center whitespace-nowrap">العمر</TableHead>
                   <TableHead className="w-[150px] text-center whitespace-nowrap">رقم الهاتف</TableHead>
-                  <TableHead className="w-[136px] text-center whitespace-nowrap">تاريخ التسجيل</TableHead>
+                  <TableHead className="w-[152px] text-center whitespace-nowrap">تاريخ التسجيل</TableHead>
                   <TableHead className="w-[84px] text-center whitespace-nowrap">الصورة</TableHead>
                   <TableHead className="w-[240px] text-center whitespace-nowrap">الإجراءات</TableHead>
                 </TableRow>
@@ -490,15 +539,67 @@ export default function PatientsPage() {
               <Table>
                 <TableHeader className="bg-muted/40">
                   <TableRow>
-                    <TableHead className="min-w-[180px] text-right font-semibold">الاسم</TableHead>
+                    <TableHead
+                      className="min-w-[180px] text-right font-semibold"
+                      aria-sort={
+                        sortBy === 'name'
+                          ? sortOrder === 'asc'
+                            ? 'ascending'
+                            : 'descending'
+                          : 'none'
+                      }
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleSortChange('name')}
+                        disabled={isRefreshing}
+                        className="inline-flex items-center gap-1.5 font-semibold hover:text-primary transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 rounded px-1 -mx-1 select-none"
+                        title={
+                          sortBy === 'name' && sortOrder === 'asc'
+                            ? 'مرتب أبجدياً (أ - ي) — اضغط للعكس'
+                            : 'ترتيب حسب الاسم أبجدياً'
+                        }
+                        aria-label="فرز الجدول حسب الاسم"
+                      >
+                        <span className={sortBy === 'name' ? 'text-primary' : undefined}>
+                          الاسم
+                        </span>
+                        {renderSortIcon('name')}
+                      </button>
+                    </TableHead>
                     <TableHead className="w-[96px] text-center font-semibold whitespace-nowrap">
                       العمر
                     </TableHead>
                     <TableHead className="w-[150px] text-center font-semibold whitespace-nowrap">
                       رقم الهاتف
                     </TableHead>
-                    <TableHead className="w-[136px] text-center font-semibold whitespace-nowrap">
-                      تاريخ التسجيل
+                    <TableHead
+                      className="w-[152px] text-center font-semibold whitespace-nowrap"
+                      aria-sort={
+                        sortBy === 'created_at'
+                          ? sortOrder === 'asc'
+                            ? 'ascending'
+                            : 'descending'
+                          : 'none'
+                      }
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleSortChange('created_at')}
+                        disabled={isRefreshing}
+                        className="inline-flex items-center justify-center gap-1.5 font-semibold hover:text-primary transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 rounded px-1 select-none"
+                        title={
+                          sortBy === 'created_at' && sortOrder === 'desc'
+                            ? 'مرتب من الأحدث للأقدم — اضغط للعكس'
+                            : 'ترتيب حسب تاريخ التسجيل'
+                        }
+                        aria-label="فرز الجدول حسب تاريخ التسجيل"
+                      >
+                        <span className={sortBy === 'created_at' ? 'text-primary' : undefined}>
+                          تاريخ التسجيل
+                        </span>
+                        {renderSortIcon('created_at')}
+                      </button>
                     </TableHead>
                     <TableHead className="w-[84px] text-center font-semibold whitespace-nowrap">
                       الصورة
@@ -533,7 +634,7 @@ export default function PatientsPage() {
                         </TableCell>
 
                         <TableCell className="text-center whitespace-nowrap tabular-nums text-foreground">
-                          {patient.age} سنة
+                          {formatPatientAge(patient.age)}
                         </TableCell>
 
                         <TableCell className="text-center whitespace-nowrap">
@@ -799,6 +900,8 @@ export default function PatientsPage() {
           onSelectedColumnsChange={setSelectedExportColumns}
           onPrintReady={handlePrintReady}
           searchTerm={debouncedSearchTerm}
+          sortBy={sortBy}
+          sortOrder={sortOrder}
         />
 
         {/* Delete Patient Confirmation */}

@@ -35,7 +35,7 @@ import {
   updateAppointment as apiUpdateAppointment,
   updatePatient,
 } from '@/lib/api';
-import { buildWhatsAppUrl } from '@/lib/utils';
+import { buildWhatsAppUrl, formatPatientAge } from '@/lib/utils';
 import { useSignedPatientImages } from '@/hooks/use-signed-patient-images';
 import type { Appointment, AppointmentStatus, Patient } from '@/lib/types';
 import {
@@ -659,10 +659,12 @@ export default function PatientDetailPage() {
               <div className="space-y-2">
                 <h2 className="text-2xl font-bold text-primary">{patient.name}</h2>
                 <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-muted-foreground">
-                  <span className="flex items-center gap-1.5">
-                    <User className="h-4 w-4 text-primary" />
-                    العمر: <strong className="text-foreground">{patient.age} سنة</strong>
-                  </span>
+                  {formatPatientAge(patient.age) ? (
+                    <span className="flex items-center gap-1.5">
+                      <User className="h-4 w-4 text-primary" />
+                      العمر: <strong className="text-foreground">{formatPatientAge(patient.age)}</strong>
+                    </span>
+                  ) : null}
                   <span className="flex items-center gap-1.5">
                     <Phone className="h-4 w-4 text-primary" />
                     الهاتف:{' '}

@@ -25,7 +25,11 @@ import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { useToast } from '@/hooks/use-toast';
 import type { Patient } from '@/lib/types';
-import { getAllPatientsBatched } from '@/lib/api';
+import {
+  getAllPatientsBatched,
+  type PatientSortBy,
+  type SortOrder,
+} from '@/lib/api';
 import {
   PATIENT_EXPORT_COLUMNS,
   type PatientExportColumnKey,
@@ -47,6 +51,8 @@ interface PatientsPrintExportDialogProps {
   onSelectedColumnsChange: (columns: PatientExportColumnKey[]) => void;
   onPrintReady: (patientsToPrint: Patient[], scopeLabel?: string) => void;
   searchTerm?: string;
+  sortBy?: PatientSortBy;
+  sortOrder?: SortOrder;
 }
 
 function escapeCsvCell(value: string): string {
@@ -79,6 +85,8 @@ export function PatientsPrintExportDialog({
   onSelectedColumnsChange,
   onPrintReady,
   searchTerm,
+  sortBy,
+  sortOrder,
 }: PatientsPrintExportDialogProps) {
   const { toast } = useToast();
   const [exportingType, setExportingType] = React.useState<
@@ -109,13 +117,25 @@ export function PatientsPrintExportDialog({
 
     setBatchProgress({ loaded: 0, total: totalFilteredCount });
     try {
-      return await getAllPatientsBatched(searchTerm, (loaded, total) => {
-        setBatchProgress({ loaded, total: total ?? totalFilteredCount });
-      });
+      return await getAllPatientsBatched(
+        searchTerm,
+        (loaded, total) => {
+          setBatchProgress({ loaded, total: total ?? totalFilteredCount });
+        },
+        { sortBy, sortOrder }
+      );
     } finally {
       setBatchProgress(null);
     }
-  }, [exportScope, totalPages, currentPagePatients, totalFilteredCount, searchTerm]);
+  }, [
+    exportScope,
+    totalPages,
+    currentPagePatients,
+    totalFilteredCount,
+    searchTerm,
+    sortBy,
+    sortOrder,
+  ]);
 
   const toggleColumn = React.useCallback(
     (key: PatientExportColumnKey, checked: boolean) => {

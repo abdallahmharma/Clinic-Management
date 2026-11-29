@@ -147,12 +147,43 @@ function saveMockAppointments(appointments: Appointment[]): void {
   }
 }
 
+function parsePatientAgeFromRow(row: any): number | null {
+  const rawAge = row?.age;
+  if (rawAge !== null && rawAge !== undefined && rawAge !== '') {
+    const numericAge = typeof rawAge === 'number' ? rawAge : Number(String(rawAge).trim());
+    if (Number.isFinite(numericAge) && numericAge > 0) {
+      return numericAge;
+    }
+  }
+
+  const rawBirthDate = row?.birth_date ?? row?.date_of_birth ?? row?.dob;
+  if (typeof rawBirthDate === 'string' && rawBirthDate.trim()) {
+    const birthDate = new Date(rawBirthDate);
+    if (!Number.isNaN(birthDate.getTime())) {
+      const today = new Date();
+      let computedAge = today.getFullYear() - birthDate.getFullYear();
+      const monthDiff = today.getMonth() - birthDate.getMonth();
+      if (
+        monthDiff < 0 ||
+        (monthDiff === 0 && today.getDate() < birthDate.getDate())
+      ) {
+        computedAge -= 1;
+      }
+      if (computedAge > 0 && computedAge <= 130) {
+        return computedAge;
+      }
+    }
+  }
+
+  return null;
+}
+
 // Helper to map Supabase patient row to our Patient type
 function mapPatientRowToPatient(row: any): Patient {
   return {
     id: row.id,
     name: row.name,
-    age: row.age,
+    age: parsePatientAgeFromRow(row),
     phone: row.phone,
     imageUrls: row.image_urls || [],
     createdAt: row.created_at,
@@ -178,10 +209,15 @@ function mapAppointmentRowToAppointment(row: any): Appointment {
 
 const SUPABASE_BATCH_SIZE = 1000;
 
+export type PatientSortBy = 'name' | 'created_at';
+export type SortOrder = 'asc' | 'desc';
+
 export interface PaginatedPatientsParams {
   page?: number;
   pageSize?: number;
   searchTerm?: string;
+  sortBy?: PatientSortBy;
+  sortOrder?: SortOrder;
 }
 
 export interface PaginatedPatientsResult {
@@ -189,6 +225,23 @@ export interface PaginatedPatientsResult {
   totalCount: number;
   page: number;
   pageSize: number;
+}
+
+function normalizePatientSort(
+  sortBy?: PatientSortBy,
+  sortOrder?: SortOrder
+): {
+  sortBy: PatientSortBy;
+  sortOrder: SortOrder;
+  ascending: boolean;
+} {
+  const safeSortBy: PatientSortBy = sortBy === 'name' ? 'name' : 'created_at';
+  const safeSortOrder: SortOrder = sortOrder === 'asc' ? 'asc' : 'desc';
+  return {
+    sortBy: safeSortBy,
+    sortOrder: safeSortOrder,
+    ascending: safeSortOrder === 'asc',
+  };
 }
 
 function sanitizeSearchTermForPostgrest(searchTerm: string): string {
@@ -199,12 +252,24 @@ function sanitizeSearchTermForPostgrest(searchTerm: string): string {
     .trim();
 }
 
-function filterAndSortMockPatients(searchTerm?: string): Patient[] {
+function filterAndSortMockPatients(
+  searchTerm?: string,
+  sortBy?: PatientSortBy,
+  sortOrder?: SortOrder
+): Patient[] {
   const normalized = (searchTerm || '').trim().toLowerCase();
+  const { sortBy: safeSortBy, ascending } = normalizePatientSort(sortBy, sortOrder);
+  const directionMultiplier = ascending ? 1 : -1;
+
   const sorted = [...loadMockPatients()].sort((a, b) => {
-    const timeDiff = new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-    if (timeDiff !== 0) return timeDiff;
-    return b.id.localeCompare(a.id);
+    if (safeSortBy === 'name') {
+      const nameDiff = a.name.localeCompare(b.name, 'ar');
+      if (nameDiff !== 0) return nameDiff * directionMultiplier;
+    } else {
+      const timeDiff = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+      if (timeDiff !== 0) return timeDiff * directionMultiplier;
+    }
+    return a.id.localeCompare(b.id) * directionMultiplier;
   });
 
   if (!normalized) return sorted;
@@ -222,9 +287,10 @@ export async function getPatientsPaginated(
   const safePageSize = Math.min(Math.max(1, Math.floor(params.pageSize ?? 50)), 200);
   const requestedPage = Math.max(1, Math.floor(params.page ?? 1));
   const rawSearch = params.searchTerm || '';
+  const { sortBy, ascending } = normalizePatientSort(params.sortBy, params.sortOrder);
 
   if (!isSupabaseConfigured || !supabase) {
-    const allFiltered = filterAndSortMockPatients(rawSearch);
+    const allFiltered = filterAndSortMockPatients(rawSearch, params.sortBy, params.sortOrder);
     const totalCount = allFiltered.length;
     const totalPages = Math.max(1, Math.ceil(totalCount / safePageSize));
     const safePage = Math.min(requestedPage, totalPages);
@@ -245,8 +311,8 @@ export async function getPatientsPaginated(
     let query = supabase!
       .from('patients')
       .select('*', { count: 'exact' })
-      .order('created_at', { ascending: false })
-      .order('id', { ascending: false });
+      .order(sortBy, { ascending })
+      .order('id', { ascending });
 
     if (cleanSearch) {
       const pattern = `%${cleanSearch}%`;
@@ -292,15 +358,24 @@ export async function getPatientsPaginated(
 
 export async function getAllPatientsBatched(
   searchTerm?: string,
-  onProgress?: (loadedCount: number, totalCount: number | null) => void
+  onProgress?: (loadedCount: number, totalCount: number | null) => void,
+  sortOptions?: { sortBy?: PatientSortBy; sortOrder?: SortOrder }
 ): Promise<Patient[]> {
   if (!isSupabaseConfigured || !supabase) {
-    const allFiltered = filterAndSortMockPatients(searchTerm);
+    const allFiltered = filterAndSortMockPatients(
+      searchTerm,
+      sortOptions?.sortBy,
+      sortOptions?.sortOrder
+    );
     onProgress?.(allFiltered.length, allFiltered.length);
     return allFiltered;
   }
 
   const cleanSearch = sanitizeSearchTermForPostgrest(searchTerm || '');
+  const { sortBy, ascending } = normalizePatientSort(
+    sortOptions?.sortBy,
+    sortOptions?.sortOrder
+  );
   const collected: Patient[] = [];
   let knownTotalCount: number | null = null;
   let batchIndex = 0;
@@ -312,8 +387,8 @@ export async function getAllPatientsBatched(
     let query = supabase
       .from('patients')
       .select('*', batchIndex === 0 ? { count: 'exact' } : undefined)
-      .order('created_at', { ascending: false })
-      .order('id', { ascending: false });
+      .order(sortBy, { ascending })
+      .order('id', { ascending });
 
     if (cleanSearch) {
       const pattern = `%${cleanSearch}%`;

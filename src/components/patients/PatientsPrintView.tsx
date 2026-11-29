@@ -4,6 +4,7 @@ import * as React from 'react';
 import { format } from 'date-fns';
 import { arSA } from 'date-fns/locale';
 import type { Patient } from '@/lib/types';
+import { formatPatientAge } from '@/lib/utils';
 
 export type PatientExportColumnKey = 'index' | 'name' | 'phone' | 'age' | 'createdAt';
 
@@ -52,7 +53,7 @@ export function getPatientExportCellValue(
     case 'phone':
       return patient.phone || '';
     case 'age':
-      return options?.includeAgeUnit ? `${patient.age} سنة` : String(patient.age);
+      return formatPatientAge(patient.age, Boolean(options?.includeAgeUnit));
     case 'createdAt':
       return formatPatientRegistrationDate(patient.createdAt);
   }

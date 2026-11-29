@@ -2,7 +2,7 @@
 export interface Patient {
   id: string;
   name: string;
-  age: number;
+  age: number | null;
   phone: string;
   email?: string;
   imageUrls?: string[]; // Changed from imageUrl to imageUrls array
