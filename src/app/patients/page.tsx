@@ -20,6 +20,9 @@ import {
   ArrowUp,
   ArrowDown,
   ArrowUpDown,
+  Phone,
+  Calendar,
+  User,
 } from 'lucide-react';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { PatientForm } from '@/components/patients/PatientForm';
@@ -489,53 +492,275 @@ export default function PatientsPage() {
           </div>
         </div>
 
-        {/* Patients Table */}
+        {/* Patients Table (md+) & Mobile Cards (< md) */}
         {isLoading ? (
           <div className="rounded-lg border bg-card shadow-sm overflow-hidden">
-            <Table>
-              <TableHeader className="bg-muted/40">
-                <TableRow>
-                  <TableHead className="min-w-[180px] text-right">الاسم</TableHead>
-                  <TableHead className="w-[96px] text-center whitespace-nowrap">العمر</TableHead>
-                  <TableHead className="w-[150px] text-center whitespace-nowrap">رقم الهاتف</TableHead>
-                  <TableHead className="w-[152px] text-center whitespace-nowrap">تاريخ التسجيل</TableHead>
-                  <TableHead className="w-[84px] text-center whitespace-nowrap">الصورة</TableHead>
-                  <TableHead className="w-[240px] text-center whitespace-nowrap">الإجراءات</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {[...Array(5)].map((_, i) => (
-                  <TableRow key={i}>
-                    <TableCell className="text-right">
-                      <Skeleton className="h-4 w-36" />
-                    </TableCell>
-                    <TableCell className="text-center">
-                      <Skeleton className="h-4 w-12 mx-auto" />
-                    </TableCell>
-                    <TableCell className="text-center">
-                      <Skeleton className="h-4 w-24 mx-auto" />
-                    </TableCell>
-                    <TableCell className="text-center">
-                      <Skeleton className="h-4 w-20 mx-auto" />
-                    </TableCell>
-                    <TableCell className="text-center">
-                      <Skeleton className="h-9 w-9 rounded-full mx-auto" />
-                    </TableCell>
-                    <TableCell className="text-center">
-                      <div className="inline-flex items-center justify-center gap-1.5">
-                        <Skeleton className="h-8 w-16" />
-                        <Skeleton className="h-8 w-16" />
-                        <Skeleton className="h-8 w-14" />
+            {/* Mobile Skeleton Cards */}
+            <div className="md:hidden divide-y">
+              {[...Array(4)].map((_, i) => (
+                <div key={i} className="p-3.5 space-y-3">
+                  <div className="flex items-start gap-3">
+                    <Skeleton className="h-11 w-11 rounded-full shrink-0" />
+                    <div className="flex-1 space-y-2">
+                      <Skeleton className="h-4 w-40" />
+                      <div className="flex items-center gap-3">
+                        <Skeleton className="h-3.5 w-24" />
+                        <Skeleton className="h-3.5 w-16" />
                       </div>
-                    </TableCell>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 pt-2 border-t">
+                    <Skeleton className="h-9 w-full rounded-md" />
+                    <Skeleton className="h-9 w-full rounded-md" />
+                    <Skeleton className="h-9 w-full rounded-md" />
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Desktop Skeleton Table */}
+            <div className="hidden md:block">
+              <Table>
+                <TableHeader className="bg-muted/40">
+                  <TableRow>
+                    <TableHead className="min-w-[180px] text-right">الاسم</TableHead>
+                    <TableHead className="w-[96px] text-center whitespace-nowrap">العمر</TableHead>
+                    <TableHead className="w-[150px] text-center whitespace-nowrap">رقم الهاتف</TableHead>
+                    <TableHead className="w-[152px] text-center whitespace-nowrap">تاريخ التسجيل</TableHead>
+                    <TableHead className="w-[84px] text-center whitespace-nowrap">الصورة</TableHead>
+                    <TableHead className="w-[240px] text-center whitespace-nowrap">الإجراءات</TableHead>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                </TableHeader>
+                <TableBody>
+                  {[...Array(5)].map((_, i) => (
+                    <TableRow key={i}>
+                      <TableCell className="text-right">
+                        <Skeleton className="h-4 w-36" />
+                      </TableCell>
+                      <TableCell className="text-center">
+                        <Skeleton className="h-4 w-12 mx-auto" />
+                      </TableCell>
+                      <TableCell className="text-center">
+                        <Skeleton className="h-4 w-24 mx-auto" />
+                      </TableCell>
+                      <TableCell className="text-center">
+                        <Skeleton className="h-4 w-20 mx-auto" />
+                      </TableCell>
+                      <TableCell className="text-center">
+                        <Skeleton className="h-9 w-9 rounded-full mx-auto" />
+                      </TableCell>
+                      <TableCell className="text-center">
+                        <div className="inline-flex items-center justify-center gap-1.5">
+                          <Skeleton className="h-8 w-16" />
+                          <Skeleton className="h-8 w-16" />
+                          <Skeleton className="h-8 w-14" />
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
           </div>
         ) : patients.length > 0 ? (
           <div className="rounded-lg border bg-card shadow-sm overflow-hidden">
-            <div className={isRefreshing ? 'opacity-60 transition-opacity' : 'transition-opacity'}>
+            {/* Mobile Sort Bar + Compact Cards (< md) */}
+            <div className="md:hidden">
+              <div className="flex items-center justify-between gap-2 border-b bg-muted/40 px-3 py-2.5">
+                <span className="text-xs font-semibold text-muted-foreground shrink-0">
+                  ترتيب حسب:
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => handleSortChange('name')}
+                    disabled={isRefreshing}
+                    className={
+                      sortBy === 'name'
+                        ? 'h-8 px-2.5 text-xs gap-1 border-primary/50 bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary'
+                        : 'h-8 px-2.5 text-xs gap-1'
+                    }
+                    aria-label="فرز حسب الاسم"
+                  >
+                    <span>الاسم</span>
+                    {renderSortIcon('name')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => handleSortChange('created_at')}
+                    disabled={isRefreshing}
+                    className={
+                      sortBy === 'created_at'
+                        ? 'h-8 px-2.5 text-xs gap-1 border-primary/50 bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary'
+                        : 'h-8 px-2.5 text-xs gap-1'
+                    }
+                    aria-label="فرز حسب تاريخ التسجيل"
+                  >
+                    <span>تاريخ التسجيل</span>
+                    {renderSortIcon('created_at')}
+                  </Button>
+                </div>
+              </div>
+
+              <div
+                className={
+                  isRefreshing
+                    ? 'p-3 space-y-3 opacity-60 transition-opacity'
+                    : 'p-3 space-y-3 transition-opacity'
+                }
+              >
+                {patients.map((patient) => {
+                  const firstImg = patient.imageUrls?.[0];
+                  const avatarSrc = firstImg
+                    ? firstImg.startsWith('data:') || firstImg.startsWith('blob:')
+                      ? firstImg
+                      : signedUrlMap[firstImg]
+                    : undefined;
+                  const whatsAppUrl = buildWhatsAppUrl({
+                    phone: patient.phone,
+                    patientName: patient.name,
+                  });
+                  const formattedAge = formatPatientAge(patient.age);
+                  const formattedCreatedAt = format(
+                    new Date(patient.createdAt),
+                    "dd/MM/yyyy",
+                    { locale: arSA }
+                  );
+
+                  return (
+                    <div
+                      key={patient.id}
+                      className="rounded-xl border bg-background p-3.5 shadow-sm space-y-3"
+                    >
+                      <div className="flex items-start gap-3">
+                        <button
+                          type="button"
+                          onClick={() => handleOpenImageManager(patient)}
+                          className="rounded-full shrink-0 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2"
+                          aria-label={`إدارة صور ${patient.name}`}
+                          title="عرض أو إدارة صور المريض"
+                        >
+                          <Avatar className="h-11 w-11 border">
+                            <AvatarImage
+                              src={avatarSrc}
+                              alt={patient.name}
+                              data-ai-hint="person portrait"
+                              className="object-cover"
+                            />
+                            <AvatarFallback className="text-xs font-semibold">
+                              {patient.name.substring(0, 2).toUpperCase()}
+                            </AvatarFallback>
+                          </Avatar>
+                        </button>
+
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <Link
+                            href={`/patients/${patient.id}`}
+                            className="block font-semibold text-base text-primary hover:underline break-words leading-snug"
+                          >
+                            {patient.name}
+                          </Link>
+
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                            <span className="inline-flex items-center gap-1 text-foreground font-medium">
+                              <Phone className="h-3.5 w-3.5 text-primary shrink-0" />
+                              <span dir="ltr" className="font-mono">
+                                {patient.phone}
+                              </span>
+                            </span>
+
+                            {formattedAge ? (
+                              <span className="inline-flex items-center gap-1 tabular-nums">
+                                <User className="h-3.5 w-3.5 shrink-0" />
+                                <span>{formattedAge}</span>
+                              </span>
+                            ) : null}
+
+                            <span className="inline-flex items-center gap-1 tabular-nums">
+                              <Calendar className="h-3.5 w-3.5 shrink-0" />
+                              <span>{formattedCreatedAt}</span>
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2 pt-2.5 border-t">
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          asChild
+                          className="h-9 px-2 text-xs font-medium w-full justify-center"
+                        >
+                          <Link
+                            href={`/patients/${patient.id}`}
+                            aria-label={`السجل التاريخي للمريض ${patient.name}`}
+                          >
+                            <FileText className="ms-1 h-3.5 w-3.5 shrink-0" />
+                            السجل
+                          </Link>
+                        </Button>
+
+                        {whatsAppUrl ? (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            asChild
+                            className="h-9 px-2 text-xs font-medium w-full justify-center border-emerald-600/40 text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
+                          >
+                            <a
+                              href={whatsAppUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              aria-label={`مراسلة واتساب للمريض ${patient.name}`}
+                            >
+                              <MessageCircle className="ms-1 h-3.5 w-3.5 shrink-0" />
+                              واتساب
+                            </a>
+                          </Button>
+                        ) : (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled
+                            className="h-9 px-2 text-xs font-medium w-full justify-center"
+                            title="رقم الهاتف غير صالح أو غير متوفر لإرسال رسالة واتساب"
+                          >
+                            <MessageCircle className="ms-1 h-3.5 w-3.5 shrink-0" />
+                            واتساب
+                          </Button>
+                        )}
+
+                        <Button
+                          type="button"
+                          variant="destructive"
+                          size="sm"
+                          onClick={() => confirmDeletePatient(patient)}
+                          className="h-9 px-2 text-xs font-medium w-full justify-center"
+                          aria-label={`حذف المريض ${patient.name}`}
+                        >
+                          <Trash2 className="ms-1 h-3.5 w-3.5 shrink-0" />
+                          حذف
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Desktop & Tablet Table (md+) */}
+            <div
+              className={
+                isRefreshing
+                  ? 'hidden md:block opacity-60 transition-opacity'
+                  : 'hidden md:block transition-opacity'
+              }
+            >
               <Table>
                 <TableHeader className="bg-muted/40">
                   <TableRow>
