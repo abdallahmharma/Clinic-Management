@@ -10,7 +10,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { format } from 'date-fns';
 import { arSA } from 'date-fns/locale';
 import { useSignedPatientImages } from '@/hooks/use-signed-patient-images';
-import { formatPatientAge } from '@/lib/utils';
+import { formatJordanLocalPhone, formatPatientAge } from '@/lib/utils';
 
 
 interface PatientCardProps {
@@ -55,7 +55,7 @@ export function PatientCard({ patient, onEdit, onDelete }: PatientCardProps) {
           ) : null}
           <div className="flex items-center gap-2">
             <Phone className="h-4 w-4" />
-            <span dir="ltr">{patient.phone}</span>
+            <span dir="ltr">{formatJordanLocalPhone(patient.phone)}</span>
           </div>
           <div className="flex items-center gap-2">
             <AtSign className="h-4 w-4" />

@@ -141,6 +141,46 @@ export function formatJordanPhoneForWhatsApp(phone?: string | null): string | nu
   return null;
 }
 
+/**
+ * Formats a Jordanian phone number into local 10-digit display format (07XXXXXXXX):
+ * - "+962791131425", "00962791131425", "962791131425", "9620791131425" -> "0791131425"
+ * - "0791131425" (with or without spaces/dashes) -> "0791131425"
+ * - Bare 9-digit Jordanian mobile "791131425" -> "0791131425"
+ * - Non-Jordanian international numbers (e.g. "+971501234567") -> kept as-is
+ */
+export function formatJordanLocalPhone(phone?: string | null): string {
+  if (!phone) return '';
+  const trimmed = phone.trim();
+  if (!trimmed) return '';
+
+  const digits = trimmed.replace(/\D/g, '');
+  if (!digits) return trimmed;
+
+  if (digits.startsWith('00962')) {
+    const rest = digits.slice(5);
+    if (/^7\d{8}$/.test(rest)) return `0${rest}`;
+    if (/^07\d{8}$/.test(rest)) return rest;
+    return trimmed;
+  }
+
+  if (digits.startsWith('962')) {
+    const rest = digits.slice(3);
+    if (/^7\d{8}$/.test(rest)) return `0${rest}`;
+    if (/^07\d{8}$/.test(rest)) return rest;
+    return trimmed;
+  }
+
+  if (/^07\d{8}$/.test(digits)) {
+    return digits;
+  }
+
+  if (!trimmed.startsWith('+') && !digits.startsWith('00') && /^7\d{8}$/.test(digits)) {
+    return `0${digits}`;
+  }
+
+  return trimmed;
+}
+
 export interface BuildWhatsAppUrlParams {
   phone?: string | null;
   patientName?: string;
@@ -214,4 +254,185 @@ export function formatPatientAge(age: unknown, includeUnit = true): string {
   }
   const unit = validAge >= 3 && validAge <= 10 ? 'سنوات' : 'سنة';
   return `${validAge} ${unit}`;
+}
+
+const ARABIC_INDIC_DIGITS_MAP: Record<string, string> = {
+  '٠': '0',
+  '١': '1',
+  '٢': '2',
+  '٣': '3',
+  '٤': '4',
+  '٥': '5',
+  '٦': '6',
+  '٧': '7',
+  '٨': '8',
+  '٩': '9',
+  '۰': '0',
+  '۱': '1',
+  '۲': '2',
+  '۳': '3',
+  '۴': '4',
+  '۵': '5',
+  '۶': '6',
+  '۷': '7',
+  '۸': '8',
+  '۹': '9',
+};
+
+/**
+ * Converts Arabic-Indic and Persian digits into standard ASCII digits (0-9).
+ */
+export function normalizeSearchDigits(value: string): string {
+  if (!value) return '';
+  return value.replace(/[٠-٩۰-۹]/g, (ch) => ARABIC_INDIC_DIGITS_MAP[ch] ?? ch);
+}
+
+/**
+ * Sanitizes a user search term before interpolating it into a PostgREST `.or(...)` filter string
+ * so commas, parentheses, wildcards, quotes, or backslashes cannot break query syntax.
+ */
+export function sanitizeSearchTermForPostgrest(searchTerm: string): string {
+  return searchTerm
+    .trim()
+    .replace(/[,()%*\\"';{}]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Extracts normalized phone digit variants from a search query so searching by
+ * local format (079...), international format (+96279... / 0096279... / 96279...),
+ * bare core digits (79...), or formatted digits with spaces/dashes/Arabic numerals
+ * matches records regardless of whether the DB stores +9627XXXXXXXX or 07XXXXXXXX.
+ */
+export function extractPhoneSearchVariants(rawSearch: string): string[] {
+  const normalized = normalizeSearchDigits(rawSearch).trim();
+  const digits = normalized.replace(/\D/g, '');
+  if (digits.length < 2) {
+    return [];
+  }
+
+  const variants = new Set<string>([digits]);
+
+  const addJordanCoreVariants = (core: string, includeBareCoreAlways: boolean) => {
+    if (!core) return;
+    if (core.length >= 2) {
+      variants.add(`0${core}`);
+      variants.add(`962${core}`);
+      if (includeBareCoreAlways || core.length >= 6) {
+        variants.add(core);
+      }
+    } else if (core === '7') {
+      variants.add('07');
+      variants.add('9627');
+    }
+  };
+
+  if (digits.startsWith('00962')) {
+    let rest = digits.slice(5);
+    if (rest.startsWith('0')) rest = rest.slice(1);
+    addJordanCoreVariants(rest, false);
+  } else if (digits.startsWith('962')) {
+    let rest = digits.slice(3);
+    if (rest.startsWith('0')) rest = rest.slice(1);
+    addJordanCoreVariants(rest, false);
+  } else if (digits.startsWith('0')) {
+    const withoutZero = digits.replace(/^0+/, '');
+    addJordanCoreVariants(withoutZero, false);
+  } else if (digits.startsWith('7')) {
+    addJordanCoreVariants(digits, true);
+  }
+
+  // Always include the core 9-digit Jordanian mobile number if the input ends with 7XXXXXXXX
+  if (digits.length >= 9) {
+    const last9 = digits.slice(-9);
+    if (/^7\d{8}$/.test(last9)) {
+      variants.add(last9);
+      variants.add(`0${last9}`);
+      variants.add(`962${last9}`);
+    }
+  }
+
+  return Array.from(variants);
+}
+
+/**
+ * Builds a safe PostgREST `.or(...)` filter clause matching patient `name` or `phone`
+ * across raw input and normalized phone variants. Returns null when query is empty after sanitization.
+ */
+export function buildPatientSearchOrFilter(rawSearch: string): string | null {
+  const cleanSearch = sanitizeSearchTermForPostgrest(rawSearch);
+  const phoneVariants = extractPhoneSearchVariants(rawSearch);
+
+  if (!cleanSearch && phoneVariants.length === 0) {
+    return null;
+  }
+
+  const clauses: string[] = [];
+  if (cleanSearch) {
+    clauses.push(`name.ilike.%${cleanSearch}%`);
+  }
+
+  const seenPhoneTerms = new Set<string>();
+  const addPhoneTerm = (term: string) => {
+    const sanitized = sanitizeSearchTermForPostgrest(term);
+    if (!sanitized || seenPhoneTerms.has(sanitized)) return;
+    seenPhoneTerms.add(sanitized);
+    clauses.push(`phone.ilike.%${sanitized}%`);
+  };
+
+  if (cleanSearch) {
+    addPhoneTerm(cleanSearch);
+  }
+  for (const variant of phoneVariants) {
+    addPhoneTerm(variant);
+  }
+
+  return clauses.length > 0 ? clauses.join(',') : null;
+}
+
+/**
+ * Matches a patient/appointment record against a search query by name or phone
+ * across all Jordanian and international phone formats.
+ */
+export function doesPatientMatchSearch(
+  patient: { name?: string | null; phone?: string | null },
+  rawSearch: string
+): boolean {
+  const trimmed = rawSearch.trim();
+  if (!trimmed) return true;
+
+  const normalizedQuery = normalizeSearchDigits(trimmed).toLowerCase();
+  const name = (patient.name || '').toLowerCase();
+  const rawPhone = (patient.phone || '').trim();
+  const normalizedPhone = normalizeSearchDigits(rawPhone).toLowerCase();
+  const localPhone = formatJordanLocalPhone(rawPhone).toLowerCase();
+
+  if (
+    name.includes(normalizedQuery) ||
+    normalizedPhone.includes(normalizedQuery) ||
+    localPhone.includes(normalizedQuery)
+  ) {
+    return true;
+  }
+
+  const phoneDigits = normalizedPhone.replace(/\D/g, '');
+  if (!phoneDigits) return false;
+
+  const storedVariants = new Set<string>([phoneDigits]);
+  const localDigits = formatJordanLocalPhone(rawPhone).replace(/\D/g, '');
+  if (localDigits) storedVariants.add(localDigits);
+  const intlDigits = formatJordanPhoneForWhatsApp(rawPhone);
+  if (intlDigits) storedVariants.add(intlDigits);
+
+  const searchVariants = extractPhoneSearchVariants(trimmed);
+  for (const searchVariant of searchVariants) {
+    for (const storedVariant of storedVariants) {
+      if (storedVariant.includes(searchVariant)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
 }

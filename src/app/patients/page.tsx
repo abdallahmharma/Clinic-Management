@@ -33,7 +33,7 @@ import {
   type PatientSortBy,
   type SortOrder,
 } from '@/lib/api';
-import { buildWhatsAppUrl, formatPatientAge } from '@/lib/utils';
+import { buildWhatsAppUrl, formatJordanLocalPhone, formatPatientAge } from '@/lib/utils';
 import { useToast } from '@/hooks/use-toast';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -669,7 +669,7 @@ export default function PatientsPage() {
                             <span className="inline-flex items-center gap-1 text-foreground font-medium">
                               <Phone className="h-3.5 w-3.5 text-primary shrink-0" />
                               <span dir="ltr" className="font-mono">
-                                {patient.phone}
+                                {formatJordanLocalPhone(patient.phone)}
                               </span>
                             </span>
 
@@ -867,7 +867,7 @@ export default function PatientsPage() {
                             dir="ltr"
                             className="inline-block font-mono text-sm text-muted-foreground"
                           >
-                            {patient.phone}
+                            {formatJordanLocalPhone(patient.phone)}
                           </span>
                         </TableCell>
 

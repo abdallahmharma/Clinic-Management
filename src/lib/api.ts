@@ -1,6 +1,12 @@
 
 import { supabase, isSupabaseConfigured } from './supabaseClient';
-import { compressImageToWebP, getStoragePathFromUrl, isDisplayableImageSrc } from './utils';
+import {
+  buildPatientSearchOrFilter,
+  compressImageToWebP,
+  doesPatientMatchSearch,
+  getStoragePathFromUrl,
+  isDisplayableImageSrc,
+} from './utils';
 import type { Database } from './database.types';
 import type { Patient, Appointment, AppointmentStatus } from './types';
 import { isActiveUpcomingStatus, normalizeAppointmentStatus } from './appointment-status';
@@ -244,20 +250,12 @@ function normalizePatientSort(
   };
 }
 
-function sanitizeSearchTermForPostgrest(searchTerm: string): string {
-  return searchTerm
-    .trim()
-    .replace(/[,()%*\\]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
 function filterAndSortMockPatients(
   searchTerm?: string,
   sortBy?: PatientSortBy,
   sortOrder?: SortOrder
 ): Patient[] {
-  const normalized = (searchTerm || '').trim().toLowerCase();
+  const trimmedSearch = (searchTerm || '').trim();
   const { sortBy: safeSortBy, ascending } = normalizePatientSort(sortBy, sortOrder);
   const directionMultiplier = ascending ? 1 : -1;
 
@@ -272,12 +270,8 @@ function filterAndSortMockPatients(
     return a.id.localeCompare(b.id) * directionMultiplier;
   });
 
-  if (!normalized) return sorted;
-  return sorted.filter(
-    (p) =>
-      p.name.toLowerCase().includes(normalized) ||
-      p.phone.toLowerCase().includes(normalized)
-  );
+  if (!trimmedSearch) return sorted;
+  return sorted.filter((p) => doesPatientMatchSearch(p, trimmedSearch));
 }
 
 // Patient Functions
@@ -303,7 +297,7 @@ export async function getPatientsPaginated(
     };
   }
 
-  const cleanSearch = sanitizeSearchTermForPostgrest(rawSearch);
+  const searchFilter = buildPatientSearchOrFilter(rawSearch);
   const runPageQuery = async (targetPage: number) => {
     const from = (targetPage - 1) * safePageSize;
     const to = from + safePageSize - 1;
@@ -314,9 +308,8 @@ export async function getPatientsPaginated(
       .order(sortBy, { ascending })
       .order('id', { ascending });
 
-    if (cleanSearch) {
-      const pattern = `%${cleanSearch}%`;
-      query = query.or(`name.ilike.${pattern},phone.ilike.${pattern}`);
+    if (searchFilter) {
+      query = query.or(searchFilter);
     }
 
     return query.range(from, to);
@@ -371,7 +364,7 @@ export async function getAllPatientsBatched(
     return allFiltered;
   }
 
-  const cleanSearch = sanitizeSearchTermForPostgrest(searchTerm || '');
+  const searchFilter = buildPatientSearchOrFilter(searchTerm || '');
   const { sortBy, ascending } = normalizePatientSort(
     sortOptions?.sortBy,
     sortOptions?.sortOrder
@@ -390,9 +383,8 @@ export async function getAllPatientsBatched(
       .order(sortBy, { ascending })
       .order('id', { ascending });
 
-    if (cleanSearch) {
-      const pattern = `%${cleanSearch}%`;
-      query = query.or(`name.ilike.${pattern},phone.ilike.${pattern}`);
+    if (searchFilter) {
+      query = query.or(searchFilter);
     }
 
     const { data, error, count } = await query.range(from, to);
@@ -763,6 +755,12 @@ export async function getAppointmentsByPatientId(patientId: string): Promise<App
   return data ? data.map(mapAppointmentRowToAppointment) : [];
 }
 
+function notifyAppointmentsUpdated(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('clinic:appointments-updated'));
+  }
+}
+
 export async function addAppointment(
   appointmentData: Omit<Appointment, 'id' | 'createdAt' | 'patientName' | 'patientPhone' | 'status'> & {
     status?: AppointmentStatus;
@@ -786,6 +784,7 @@ export async function addAppointment(
       createdAt: new Date().toISOString(),
     };
     saveMockAppointments([newAppointment, ...loadMockAppointments()]);
+    notifyAppointmentsUpdated();
     return newAppointment;
   }
 
@@ -807,7 +806,9 @@ export async function addAppointment(
     console.error('Error adding appointment:', { message: error.message, details: error.details, hint: error.hint, code: error.code }, 'Input data:', appointmentToInsert);
     throw error;
   }
-  return mapAppointmentRowToAppointment(data);
+  const created = mapAppointmentRowToAppointment(data);
+  notifyAppointmentsUpdated();
+  return created;
 }
 
 export async function updateAppointment(
@@ -834,6 +835,7 @@ export async function updateAppointment(
     const next = [...appointments];
     next[idx] = updated;
     saveMockAppointments(next);
+    notifyAppointmentsUpdated();
     return updated;
   }
 
@@ -858,12 +860,17 @@ export async function updateAppointment(
     console.error(`Error updating appointment (${id}):`, { message: error.message, details: error.details, hint: error.hint, code: error.code }, 'Update data:', appointmentToUpdate);
     throw error;
   }
-  return data ? mapAppointmentRowToAppointment(data) : null;
+  const updated = data ? mapAppointmentRowToAppointment(data) : null;
+  if (updated) {
+    notifyAppointmentsUpdated();
+  }
+  return updated;
 }
 
 export async function deleteAppointment(id: string): Promise<void> {
   if (!isSupabaseConfigured || !supabase) {
     saveMockAppointments(loadMockAppointments().filter(a => a.id !== id));
+    notifyAppointmentsUpdated();
     return;
   }
 
@@ -876,6 +883,7 @@ export async function deleteAppointment(id: string): Promise<void> {
     console.error(`Error deleting appointment (${id}):`, { message: error.message, details: error.details, hint: error.hint, code: error.code });
     throw error; // Throw error to indicate failure
   }
+  notifyAppointmentsUpdated();
 }
 
 const PATIENT_IMAGES_BUCKET = 'patient-images';

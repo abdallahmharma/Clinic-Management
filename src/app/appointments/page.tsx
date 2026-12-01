@@ -65,7 +65,7 @@ import {
   deleteAppointment as apiDeleteAppointment,
   updateAppointment as apiUpdateAppointment,
 } from '@/lib/api';
-import { buildWhatsAppUrl } from '@/lib/utils';
+import { buildWhatsAppUrl, doesPatientMatchSearch, formatJordanLocalPhone } from '@/lib/utils';
 import { useToast } from '@/hooks/use-toast';
 
 type FilterMode = 'today' | 'upcoming' | 'all' | 'date';
@@ -266,7 +266,8 @@ export default function AppointmentsPage() {
           (isToday && timeShort >= currentTimeString);
         const isUpcoming = isTimeUpcoming && isActiveUpcomingStatus(appointment.status);
 
-        const phone = appointment.patientPhone || patientPhoneMap.get(appointment.patientId) || 'غير متوفر';
+        const rawPhone = appointment.patientPhone || patientPhoneMap.get(appointment.patientId) || '';
+        const phone = rawPhone ? formatJordanLocalPhone(rawPhone) : 'غير متوفر';
         const formattedDate = format(parsedDate, 'EEEE، d MMMM yyyy', { locale: arSA });
         const timestamp = new Date(`${appointment.date}T${timeShort || '00:00'}:00`).getTime();
 
@@ -275,6 +276,7 @@ export default function AppointmentsPage() {
           appointment.type,
           getAppointmentStatusLabel(appointment.status),
           phone,
+          rawPhone,
           appointment.time,
           appointment.notes || '',
         ]
@@ -310,19 +312,29 @@ export default function AppointmentsPage() {
   }, [enrichedAppointments]);
 
   const modeScopedAppointments = React.useMemo(() => {
-    const normalizedSearch = searchTerm.trim().toLowerCase();
+    const trimmedSearch = searchTerm.trim();
+    const normalizedSearch = trimmedSearch.toLowerCase();
 
     return enrichedAppointments.filter((item) => {
       if (filterMode === 'today' && !item.isToday) return false;
       if (filterMode === 'upcoming' && !item.isUpcoming) return false;
       if (filterMode === 'date' && item.appointment.date !== selectedDateString) return false;
 
-      if (normalizedSearch && !item.searchableText.includes(normalizedSearch)) {
-        return false;
+      if (trimmedSearch) {
+        const rawPhone =
+          item.appointment.patientPhone || patientPhoneMap.get(item.appointment.patientId) || '';
+        const matchesText = item.searchableText.includes(normalizedSearch);
+        const matchesPatientPhoneOrName = doesPatientMatchSearch(
+          { name: item.appointment.patientName, phone: rawPhone },
+          trimmedSearch
+        );
+        if (!matchesText && !matchesPatientPhoneOrName) {
+          return false;
+        }
       }
       return true;
     });
-  }, [enrichedAppointments, filterMode, selectedDateString, searchTerm]);
+  }, [enrichedAppointments, filterMode, selectedDateString, searchTerm, patientPhoneMap]);
 
   const statusCounts = React.useMemo(() => {
     const map: Record<AppointmentStatus, number> = {

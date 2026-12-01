@@ -35,7 +35,7 @@ import {
   updateAppointment as apiUpdateAppointment,
   updatePatient,
 } from '@/lib/api';
-import { buildWhatsAppUrl, formatPatientAge } from '@/lib/utils';
+import { buildWhatsAppUrl, formatJordanLocalPhone, formatPatientAge } from '@/lib/utils';
 import { useSignedPatientImages } from '@/hooks/use-signed-patient-images';
 import type { Appointment, AppointmentStatus, Patient } from '@/lib/types';
 import {
@@ -669,7 +669,7 @@ export default function PatientDetailPage() {
                     <Phone className="h-4 w-4 text-primary" />
                     الهاتف:{' '}
                     <strong className="text-foreground" dir="ltr">
-                      {patient.phone}
+                      {formatJordanLocalPhone(patient.phone)}
                     </strong>
                   </span>
                   <span className="flex items-center gap-1.5">

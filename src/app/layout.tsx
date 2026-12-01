@@ -3,6 +3,8 @@ import type { Metadata } from 'next';
 import { Tajawal } from 'next/font/google'; // Using Tajawal for better Arabic support
 import './globals.css';
 import { Navbar } from '@/components/layout/Navbar';
+import { UpcomingAppointmentsProvider } from '@/components/layout/UpcomingAppointmentsContext';
+import { UpcomingAppointmentsBanner } from '@/components/layout/UpcomingAppointmentsBanner';
 import { Toaster } from '@/components/ui/toaster';
 import { cn } from '@/lib/utils';
 
@@ -28,14 +30,17 @@ export default function RootLayout({
   return (
     <html lang="ar" dir="rtl">
       <body className={cn(tajawal.variable, 'font-sans antialiased min-h-screen flex flex-col')}>
-        <Navbar />
-        <main className="flex-grow container mx-auto px-4 py-8 sm:px-6 lg:px-8 print:p-0 print:max-w-none">
-          {children}
-        </main>
-        <Toaster />
-        <footer className="py-6 text-center text-sm text-muted-foreground border-t print:hidden">
-          © {new Date().getFullYear()} ABOD OMAR
-        </footer>
+        <UpcomingAppointmentsProvider>
+          <Navbar />
+          <UpcomingAppointmentsBanner />
+          <main className="flex-grow container mx-auto px-4 py-8 sm:px-6 lg:px-8 print:p-0 print:max-w-none">
+            {children}
+          </main>
+          <Toaster />
+          <footer className="py-6 text-center text-sm text-muted-foreground border-t print:hidden">
+            © {new Date().getFullYear()} ABOD OMAR
+          </footer>
+        </UpcomingAppointmentsProvider>
       </body>
     </html>
   );

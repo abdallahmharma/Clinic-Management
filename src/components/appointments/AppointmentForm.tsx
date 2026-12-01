@@ -14,7 +14,7 @@ import { Calendar } from '@/components/ui/calendar';
 import { DialogFooter, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { useToast } from '@/hooks/use-toast';
 import type { Appointment, Patient } from '@/lib/types';
-import { addAppointment, updateAppointment } from '@/lib/api';
+import { addAppointment, getPatientsPaginated, updateAppointment } from '@/lib/api';
 import {
   APPOINTMENT_STATUS_OPTIONS,
   APPOINTMENT_STATUS_VALUES,
@@ -23,7 +23,7 @@ import {
 import { format, parse } from 'date-fns';
 import { arSA } from 'date-fns/locale';
 import { CalendarIcon, Loader2, Check, ChevronsUpDown } from 'lucide-react';
-import { cn } from '@/lib/utils';
+import { cn, doesPatientMatchSearch, formatJordanLocalPhone } from '@/lib/utils';
 import {
   Command,
   CommandEmpty,
@@ -83,6 +83,9 @@ export function AppointmentForm({ appointment, patients, onSuccess, setOpen, def
   const [selectedDate, setSelectedDate] = React.useState<Date | undefined>(initialDate);
   const [calendarOpen, setCalendarOpen] = React.useState(false);
   const [patientComboboxOpen, setPatientComboboxOpen] = React.useState(false);
+  const [patientSearchQuery, setPatientSearchQuery] = React.useState('');
+  const [remoteSearchedPatients, setRemoteSearchedPatients] = React.useState<Patient[]>([]);
+  const [isSearchingPatients, setIsSearchingPatients] = React.useState(false);
 
   const { register, handleSubmit, control, setValue, watch, formState: { errors } } = useForm<AppointmentFormData>({
     resolver: zodResolver(appointmentSchema),
@@ -140,23 +143,107 @@ export function AppointmentForm({ appointment, patients, onSuccess, setOpen, def
     }
   };
   
-  const patientSelectItems = React.useMemo(
-    () =>
-      patients.map(p => ({
-        value: p.id,
-        label: p.name,
-        phone: p.phone,
-      })),
-    [patients]
-  );
+  // Server-side search fallback so even partial patient lists or newly added records search all patients in DB
+  React.useEffect(() => {
+    if (!patientComboboxOpen) {
+      return;
+    }
+
+    const trimmed = patientSearchQuery.trim();
+    if (trimmed.length < 2) {
+      setRemoteSearchedPatients([]);
+      setIsSearchingPatients(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsSearchingPatients(true);
+    const timer = setTimeout(async () => {
+      try {
+        const res = await getPatientsPaginated({
+          page: 1,
+          pageSize: 60,
+          searchTerm: trimmed,
+          sortBy: 'name',
+          sortOrder: 'asc',
+        });
+        if (!cancelled) {
+          setRemoteSearchedPatients(res.patients);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          console.warn('Patient combobox server search error:', err);
+        }
+      } finally {
+        if (!cancelled) {
+          setIsSearchingPatients(false);
+        }
+      }
+    }, 250);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [patientComboboxOpen, patientSearchQuery]);
+
+  const patientSelectItems = React.useMemo(() => {
+    const mergedMap = new Map<
+      string,
+      { value: string; label: string; phone: string; localPhone: string }
+    >();
+
+    const addPatientToMap = (p: Patient) => {
+      if (!mergedMap.has(p.id)) {
+        mergedMap.set(p.id, {
+          value: p.id,
+          label: p.name,
+          phone: p.phone || '',
+          localPhone: formatJordanLocalPhone(p.phone),
+        });
+      }
+    };
+
+    for (const p of patients) addPatientToMap(p);
+    for (const p of remoteSearchedPatients) addPatientToMap(p);
+
+    return Array.from(mergedMap.values());
+  }, [patients, remoteSearchedPatients]);
 
   const patientMap = React.useMemo(() => {
-    const map = new Map<string, { value: string; label: string; phone: string }>();
+    const map = new Map<string, { value: string; label: string; phone: string; localPhone: string }>();
     for (const item of patientSelectItems) {
       map.set(item.value.toLowerCase(), item);
     }
     return map;
   }, [patientSelectItems]);
+
+  const filteredPatientItems = React.useMemo(() => {
+    const trimmed = patientSearchQuery.trim();
+    if (!trimmed) {
+      return patientSelectItems;
+    }
+    return patientSelectItems.filter((item) =>
+      doesPatientMatchSearch({ name: item.label, phone: item.phone }, trimmed)
+    );
+  }, [patientSelectItems, patientSearchQuery]);
+
+  const MAX_VISIBLE_PATIENT_ITEMS = 80;
+  const selectedPatientIdLower = (watch('patientId') || '').toLowerCase();
+  const visiblePatientItems = React.useMemo(() => {
+    const sliced = filteredPatientItems.slice(0, MAX_VISIBLE_PATIENT_ITEMS);
+    if (
+      !patientSearchQuery.trim() &&
+      selectedPatientIdLower &&
+      !sliced.some((item) => item.value.toLowerCase() === selectedPatientIdLower)
+    ) {
+      const selected = patientMap.get(selectedPatientIdLower);
+      if (selected) {
+        return [selected, ...sliced.slice(0, MAX_VISIBLE_PATIENT_ITEMS - 1)];
+      }
+    }
+    return sliced;
+  }, [filteredPatientItems, patientSearchQuery, selectedPatientIdLower, patientMap]);
 
   return (
     <form onSubmit={handleSubmit(onSubmit)} className="space-y-6 p-1">
@@ -173,68 +260,95 @@ export function AppointmentForm({ appointment, patients, onSuccess, setOpen, def
           <Controller
             name="patientId"
             control={control}
-            render={({ field }) => (
-              <Popover open={patientComboboxOpen} onOpenChange={setPatientComboboxOpen}>
-                <PopoverTrigger asChild>
-                  <Button
-                    variant="outline"
-                    role="combobox"
-                    aria-expanded={patientComboboxOpen}
-                    className="w-full justify-between mt-1"
-                    disabled={patients.length === 0 || isSubmitting}
-                  >
-                    {field.value
-                      ? patientMap.get(field.value.toLowerCase())?.label
-                      : "اختر مريضًا..."}
-                    <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
-                  </Button>
-                </PopoverTrigger>
-                <PopoverContent className="w-[--radix-popover-trigger-width] p-0">
-                  <Command
-                    filter={(value, search) => {
-                      const normalizedSearch = search.toLowerCase();
-                      const patient = patientMap.get(value.toLowerCase());
-                      if (patient) {
-                        if (
-                          patient.label.toLowerCase().includes(normalizedSearch) ||
-                          patient.phone.includes(search)
-                        ) {
-                          return 1;
-                        }
-                      } else if (value.toLowerCase().includes(normalizedSearch)) {
-                        return 1;
-                      }
-                      return 0;
-                    }}
-                  >
-                    <CommandInput placeholder="ابحث عن مريض بالاسم أو رقم الهاتف..." />
-                    <CommandList>
-                      <CommandEmpty>لم يتم العثور على مريض.</CommandEmpty>
-                      <CommandGroup>
-                        {patientSelectItems.map((p) => (
-                          <CommandItem
-                            key={p.value}
-                            value={p.value}
-                            onSelect={(currentValue) => {
-                              setValue("patientId", currentValue === field.value ? "" : currentValue, { shouldValidate: true });
-                              setPatientComboboxOpen(false);
-                            }}
-                          >
-                            <Check
-                              className={cn(
-                                "mr-2 h-4 w-4",
-                                field.value === p.value ? "opacity-100" : "opacity-0"
-                              )}
-                            />
-                            {p.label} <span className="text-xs text-muted-foreground ms-2">({p.phone})</span>
-                          </CommandItem>
-                        ))}
-                      </CommandGroup>
-                    </CommandList>
-                  </Command>
-                </PopoverContent>
-              </Popover>
-            )}
+            render={({ field }) => {
+              const selectedPatient = field.value
+                ? patientMap.get(field.value.toLowerCase())
+                : undefined;
+
+              return (
+                <Popover
+                  open={patientComboboxOpen}
+                  onOpenChange={(open) => {
+                    setPatientComboboxOpen(open);
+                    if (!open) {
+                      setPatientSearchQuery('');
+                    }
+                  }}
+                >
+                  <PopoverTrigger asChild>
+                    <Button
+                      variant="outline"
+                      role="combobox"
+                      aria-expanded={patientComboboxOpen}
+                      className="w-full justify-between mt-1"
+                      disabled={patients.length === 0 || isSubmitting}
+                    >
+                      <span className="truncate">
+                        {selectedPatient
+                          ? `${selectedPatient.label}${selectedPatient.localPhone ? ` (${selectedPatient.localPhone})` : ''}`
+                          : "اختر مريضًا..."}
+                      </span>
+                      <ChevronsUpDown className="ms-2 h-4 w-4 shrink-0 opacity-50" />
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent className="w-[--radix-popover-trigger-width] p-0" align="start" dir="rtl">
+                    <Command shouldFilter={false}>
+                      <CommandInput
+                        placeholder="ابحث عن مريض بالاسم أو رقم الهاتف..."
+                        value={patientSearchQuery}
+                        onValueChange={setPatientSearchQuery}
+                      />
+                      <CommandList className="max-h-64 overflow-y-auto">
+                        {isSearchingPatients && filteredPatientItems.length === 0 ? (
+                          <div className="py-6 text-center text-sm text-muted-foreground flex items-center justify-center gap-2">
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                            <span>جاري البحث في قاعدة البيانات...</span>
+                          </div>
+                        ) : filteredPatientItems.length === 0 ? (
+                          <CommandEmpty>لم يتم العثور على مريض.</CommandEmpty>
+                        ) : (
+                          <CommandGroup>
+                            {visiblePatientItems.map((p) => (
+                              <CommandItem
+                                key={p.value}
+                                value={p.value}
+                                onSelect={() => {
+                                  setValue(
+                                    "patientId",
+                                    p.value === field.value ? "" : p.value,
+                                    { shouldValidate: true }
+                                  );
+                                  setPatientComboboxOpen(false);
+                                  setPatientSearchQuery('');
+                                }}
+                              >
+                                <Check
+                                  className={cn(
+                                    "ms-2 h-4 w-4 shrink-0",
+                                    field.value === p.value ? "opacity-100" : "opacity-0"
+                                  )}
+                                />
+                                <span className="truncate">{p.label}</span>
+                                {p.localPhone ? (
+                                  <span dir="ltr" className="text-xs text-muted-foreground ms-2 inline-block shrink-0 font-mono">
+                                    ({p.localPhone})
+                                  </span>
+                                ) : null}
+                              </CommandItem>
+                            ))}
+                            {filteredPatientItems.length > MAX_VISIBLE_PATIENT_ITEMS && (
+                              <div className="px-3 py-2 text-[11px] text-center text-muted-foreground border-t">
+                                عرض أول {MAX_VISIBLE_PATIENT_ITEMS} نتيجة من أصل {filteredPatientItems.length} — اكتب الاسم أو الهاتف لتضييق البحث
+                              </div>
+                            )}
+                          </CommandGroup>
+                        )}
+                      </CommandList>
+                    </Command>
+                  </PopoverContent>
+                </Popover>
+              );
+            }}
           />
           {errors.patientId && <p className="text-sm text-destructive mt-1">{errors.patientId.message}</p>}
         </div>

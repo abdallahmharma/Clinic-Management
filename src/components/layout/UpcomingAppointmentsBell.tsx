@@ -1,0 +1,204 @@
+"use client";
+
+import * as React from 'react';
+import Link from 'next/link';
+import {
+  Bell,
+  CalendarClock,
+  Check,
+  Clock,
+  MessageCircle,
+  RotateCcw,
+} from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { AppointmentStatusBadge } from '@/components/appointments/AppointmentStatusBadge';
+import { buildWhatsAppUrl } from '@/lib/utils';
+import {
+  formatMinutesRemainingArabic,
+  useUpcomingAppointments,
+} from './UpcomingAppointmentsContext';
+import { buildUpcomingHourReminderMessage } from './UpcomingAppointmentsBanner';
+
+export function UpcomingAppointmentsBell() {
+  const [open, setOpen] = React.useState(false);
+  const {
+    upcomingWithinHour,
+    pendingNotifications,
+    dismissAppointment,
+    restoreAppointment,
+  } = useUpcomingAppointments();
+
+  const pendingCount = pendingNotifications.length;
+  const totalHourCount = upcomingWithinHour.length;
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="relative h-9 w-9 text-muted-foreground hover:text-primary"
+          aria-label={
+            totalHourCount > 0
+              ? `المواعيد القادمة خلال ساعة (${totalHourCount})`
+              : 'المواعيد القادمة خلال ساعة'
+          }
+          title="المواعيد القادمة خلال ساعة"
+        >
+          <Bell className="h-5 w-5" />
+          {pendingCount > 0 ? (
+            <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-bold text-white tabular-nums shadow-xs">
+              {pendingCount}
+            </span>
+          ) : totalHourCount > 0 ? (
+            <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-muted-foreground/75 px-1 text-[10px] font-bold text-background tabular-nums">
+              {totalHourCount}
+            </span>
+          ) : null}
+        </Button>
+      </PopoverTrigger>
+
+      <PopoverContent
+        align="end"
+        className="w-[calc(100vw-2rem)] sm:w-96 p-0"
+        dir="rtl"
+      >
+        <div className="flex items-center justify-between border-b px-3.5 py-2.5 bg-muted/30">
+          <div className="flex items-center gap-2">
+            <CalendarClock className="h-4 w-4 text-primary" />
+            <span className="text-sm font-bold">المواعيد القادمة خلال ساعة</span>
+          </div>
+          <Badge variant="secondary" className="text-xs tabular-nums">
+            {totalHourCount}
+          </Badge>
+        </div>
+
+        <div className="max-h-80 overflow-y-auto p-3 space-y-2.5">
+          {upcomingWithinHour.length === 0 ? (
+            <div className="py-6 text-center text-xs text-muted-foreground space-y-1.5">
+              <Clock className="h-8 w-8 mx-auto opacity-40" />
+              <p className="font-medium text-foreground">
+                لا توجد مواعيد نشطة خلال الساعة القادمة
+              </p>
+              <p>
+                سيظهر إشعار تلقائياً عند اقتراب أي موعد مؤكد أو قيد الانتظار خلال 60 دقيقة.
+              </p>
+            </div>
+          ) : (
+            upcomingWithinHour.map(
+              ({ appointment, timeShort, minutesRemaining, isDismissed }) => {
+                const whatsAppUrl = buildWhatsAppUrl({
+                  phone: appointment.patientPhone,
+                  patientName: appointment.patientName,
+                  appointmentTime: timeShort,
+                  customMessage: buildUpcomingHourReminderMessage({
+                    patientName: appointment.patientName,
+                    timeShort,
+                    sessionType: appointment.type,
+                  }),
+                });
+
+                return (
+                  <div
+                    key={appointment.id}
+                    className="rounded-lg border bg-card p-2.5 space-y-2"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 space-y-1">
+                        <Link
+                          href={`/patients/${appointment.patientId}`}
+                          onClick={() => setOpen(false)}
+                          className="block font-semibold text-sm text-primary hover:underline truncate"
+                        >
+                          {appointment.patientName}
+                        </Link>
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                          <span dir="ltr" className="font-semibold text-foreground tabular-nums">
+                            {timeShort}
+                          </span>
+                          <span>·</span>
+                          <span>{formatMinutesRemainingArabic(minutesRemaining)}</span>
+                        </div>
+                      </div>
+                      <AppointmentStatusBadge status={appointment.status} />
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t">
+                      {whatsAppUrl ? (
+                        <Button
+                          size="sm"
+                          asChild
+                          className="h-7 px-2.5 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+                        >
+                          <a
+                            href={whatsAppUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={() => dismissAppointment(appointment.id)}
+                          >
+                            <MessageCircle className="ms-1 h-3.5 w-3.5" />
+                            تذكير واتساب
+                          </a>
+                        </Button>
+                      ) : (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled
+                          className="h-7 px-2.5 text-xs"
+                        >
+                          لا يوجد رقم
+                        </Button>
+                      )}
+
+                      {isDismissed ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => restoreAppointment(appointment.id)}
+                          className="h-7 px-2 text-[11px] text-muted-foreground hover:text-primary"
+                          title="إعادة إظهار التنبيه في الشريط العلوي"
+                        >
+                          <RotateCcw className="ms-1 h-3 w-3" />
+                          إعادة العرض
+                        </Button>
+                      ) : (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => dismissAppointment(appointment.id)}
+                          className="h-7 px-2 text-[11px]"
+                        >
+                          <Check className="ms-1 h-3 w-3" />
+                          تم / إغلاق
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                );
+              }
+            )
+          )}
+        </div>
+
+        <div className="border-t px-3 py-2 bg-muted/20 flex justify-end">
+          <Button
+            variant="link"
+            size="sm"
+            asChild
+            className="h-auto p-0 text-xs"
+            onClick={() => setOpen(false)}
+          >
+            <Link href="/appointments">عرض جدول المواعيد الكامل</Link>
+          </Button>
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
