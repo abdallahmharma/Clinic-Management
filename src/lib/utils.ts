@@ -181,6 +181,21 @@ export function formatJordanLocalPhone(phone?: string | null): string {
   return trimmed;
 }
 
+/**
+ * Builds a clean `tel:` href from a patient phone number using local Jordanian formatting when applicable.
+ * Returns null if the number has fewer than 3 digits.
+ */
+export function buildPhoneTelHref(phone?: string | null): string | null {
+  const formatted = formatJordanLocalPhone(phone);
+  if (!formatted) return null;
+
+  const cleaned = formatted.replace(/[^\d+]/g, '');
+  const digitsOnly = cleaned.replace(/\D/g, '');
+  if (digitsOnly.length < 3) return null;
+
+  return `tel:${cleaned}`;
+}
+
 export interface BuildWhatsAppUrlParams {
   phone?: string | null;
   patientName?: string;

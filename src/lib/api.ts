@@ -700,18 +700,51 @@ export async function getAppointments(): Promise<Appointment[]> {
     );
   }
 
-  const { data, error } = await supabase
-    .from('appointments')
-    .select('*, patients(name, phone)') 
-    .order('date', { ascending: false })
-    .order('time', { ascending: false });
+  const collected: Appointment[] = [];
+  let knownTotalCount: number | null = null;
+  let batchIndex = 0;
 
+  while (true) {
+    const from = batchIndex * SUPABASE_BATCH_SIZE;
+    const to = from + SUPABASE_BATCH_SIZE - 1;
 
-  if (error) {
-    console.error('Error fetching appointments:', { message: error.message, details: error.details, hint: error.hint, code: error.code });
-    throw error;
+    const { data, error, count } = await supabase
+      .from('appointments')
+      .select('*, patients(name, phone)', batchIndex === 0 ? { count: 'exact' } : undefined)
+      .order('date', { ascending: false })
+      .order('time', { ascending: false })
+      .order('id', { ascending: false })
+      .range(from, to);
+
+    if (error) {
+      console.error('Error fetching appointments:', {
+        batchIndex,
+        message: error.message,
+        details: error.details,
+        hint: error.hint,
+        code: error.code,
+      });
+      throw error;
+    }
+
+    if (batchIndex === 0 && typeof count === 'number') {
+      knownTotalCount = count;
+    }
+
+    const batchRows = data ? data.map(mapAppointmentRowToAppointment) : [];
+    collected.push(...batchRows);
+
+    if (
+      batchRows.length < SUPABASE_BATCH_SIZE ||
+      (knownTotalCount !== null && collected.length >= knownTotalCount)
+    ) {
+      break;
+    }
+
+    batchIndex += 1;
   }
-  return data ? data.map(mapAppointmentRowToAppointment) : [];
+
+  return collected;
 }
 
 export async function getAppointmentsByDate(date: string): Promise<Appointment[]> {

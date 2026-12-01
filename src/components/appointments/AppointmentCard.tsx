@@ -1,79 +1,364 @@
-
 "use client";
 
-import type { Appointment } from '@/lib/types';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription, CardFooter } from '@/components/ui/card';
+import * as React from 'react';
+import Link from 'next/link';
+import {
+  Calendar as CalendarIcon,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Edit3,
+  FileText,
+  Loader2,
+  MessageCircle,
+  MoreVertical,
+  Phone,
+  StickyNote,
+  Stethoscope,
+  Trash2,
+  UserCheck,
+} from 'lucide-react';
+import { Card, CardContent } from '@/components/ui/card';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { User, CalendarDays, Clock, StickyNote, Edit3, Trash2 } from 'lucide-react';
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
-import { format, parse } from 'date-fns';
-import { arSA } from 'date-fns/locale';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { AppointmentStatusBadge } from '@/components/appointments/AppointmentStatusBadge';
+import { APPOINTMENT_STATUS_OPTIONS } from '@/lib/appointment-status';
+import {
+  buildPhoneTelHref,
+  buildWhatsAppUrl,
+  formatJordanLocalPhone,
+} from '@/lib/utils';
+import type { Appointment } from '@/lib/types';
 
-interface AppointmentCardProps {
+export interface AppointmentCardProps {
   appointment: Appointment;
+  rawPhone?: string;
+  formattedDate: string;
+  isToday: boolean;
+  isTimeUpcoming: boolean;
+  isUpcoming: boolean;
+  showDate?: boolean;
+  isUpdatingStatus?: boolean;
+  isDeleting?: boolean;
+  onStatusChange: (appointment: Appointment, nextStatus: string) => void;
   onEdit: (appointment: Appointment) => void;
-  onDelete: (appointmentId: string) => void;
+  onRequestDelete: (appointment: Appointment) => void;
 }
 
-export function AppointmentCard({ appointment, onEdit, onDelete }: AppointmentCardProps) {
-  const appointmentDate = parse(appointment.date, 'yyyy-MM-dd', new Date());
-  const formattedDate = format(appointmentDate, "EEEE, d MMMM yyyy", { locale: arSA });
+export function AppointmentCard({
+  appointment,
+  rawPhone = '',
+  formattedDate,
+  isToday,
+  isTimeUpcoming,
+  isUpcoming,
+  showDate = false,
+  isUpdatingStatus = false,
+  isDeleting = false,
+  onStatusChange,
+  onEdit,
+  onRequestDelete,
+}: AppointmentCardProps) {
+  const [isNotesExpanded, setIsNotesExpanded] = React.useState(false);
+  const [isNotesTruncated, setIsNotesTruncated] = React.useState(false);
+  const notesRef = React.useRef<HTMLParagraphElement | null>(null);
+
+  const trimmedNotes = appointment.notes?.trim() || '';
+  const timeShort = appointment.time.slice(0, 5);
+  const effectivePhone = rawPhone || appointment.patientPhone || '';
+  const displayPhone = formatJordanLocalPhone(effectivePhone);
+  const telHref = buildPhoneTelHref(effectivePhone);
+  const doctorLabel = appointment.doctorName?.trim() || 'غير محدد';
+
+  const whatsAppUrl = React.useMemo(
+    () =>
+      buildWhatsAppUrl({
+        phone: effectivePhone,
+        patientName: appointment.patientName,
+        appointmentDate: formattedDate,
+        appointmentTime: timeShort,
+        sessionType: appointment.type,
+      }),
+    [effectivePhone, appointment.patientName, formattedDate, timeShort, appointment.type]
+  );
+
+  React.useEffect(() => {
+    setIsNotesExpanded(false);
+  }, [appointment.id, trimmedNotes]);
+
+  React.useEffect(() => {
+    if (!trimmedNotes) {
+      setIsNotesTruncated(false);
+      return;
+    }
+
+    const checkOverflow = () => {
+      const el = notesRef.current;
+      if (!el || isNotesExpanded) return;
+      setIsNotesTruncated(el.scrollHeight > el.clientHeight + 2);
+    };
+
+    checkOverflow();
+
+    if (typeof ResizeObserver !== 'undefined' && notesRef.current) {
+      const observer = new ResizeObserver(checkOverflow);
+      observer.observe(notesRef.current);
+      return () => observer.disconnect();
+    }
+
+    window.addEventListener('resize', checkOverflow);
+    return () => window.removeEventListener('resize', checkOverflow);
+  }, [trimmedNotes, isNotesExpanded]);
+
+  const isBusy = isUpdatingStatus || isDeleting;
 
   return (
-    <Card className="shadow-lg hover:shadow-xl transition-shadow duration-300">
-      <CardHeader className="pb-3">
-        <div className="flex justify-between items-start">
-          <CardTitle className="text-lg text-primary flex items-center gap-2">
-            <User className="h-5 w-5" />
-            {appointment.patientName}
-          </CardTitle>
-          <div className="text-sm text-muted-foreground bg-muted px-2 py-1 rounded-md">{appointment.time}</div>
-        </div>
-      </CardHeader>
-      <CardContent className="space-y-2 pb-4">
-        <div className="flex items-center gap-2 text-sm text-muted-foreground">
-          <CalendarDays className="h-4 w-4 text-accent" />
-          <span>{formattedDate}</span>
-        </div>
-        {appointment.notes && (
-          <div className="flex items-start gap-2 text-sm text-muted-foreground pt-1">
-            <StickyNote className="h-4 w-4 text-accent mt-1 flex-shrink-0" />
-            <p className="break-words">{appointment.notes}</p>
+    <Card
+      className={`shadow-sm transition-colors hover:border-primary/40 overflow-hidden ${
+        isToday && isUpcoming ? 'border-primary/35 bg-card' : ''
+      }`}
+    >
+      <CardContent className="p-3.5 sm:p-4 lg:p-5 space-y-3">
+        {/* Top Row: Time + Status + Session Type on Right (start), 3-dot Menu in Top-Left Corner (end) */}
+        <div className="flex items-start justify-between gap-2 min-w-0">
+          <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1 pt-0.5">
+            <div
+              className="inline-flex items-center gap-1.5 rounded-lg border bg-primary/5 px-2.5 py-1 text-sm sm:text-base font-bold text-primary shrink-0"
+              dir="ltr"
+            >
+              <Clock className="h-4 w-4 shrink-0" />
+              <span className="tabular-nums">{timeShort}</span>
+            </div>
+
+            <AppointmentStatusBadge status={appointment.status} />
+
+            <Badge
+              variant={isUpcoming ? 'default' : 'secondary'}
+              className="text-[11px] font-medium"
+            >
+              {isToday
+                ? isTimeUpcoming
+                  ? 'اليوم · قادم'
+                  : 'اليوم · منتهي'
+                : isTimeUpcoming
+                  ? 'قادم'
+                  : 'سابق'}
+            </Badge>
+
+            {appointment.type ? (
+              <Badge variant="outline" className="gap-1 font-medium text-xs shrink-0">
+                <Stethoscope className="h-3.5 w-3.5 text-primary shrink-0" />
+                <span>{appointment.type}</span>
+              </Badge>
+            ) : null}
           </div>
-        )}
-         <div className="flex items-center gap-2 text-xs text-muted-foreground/80 pt-2">
-            <Clock className="h-3 w-3" />
-            <span>تاريخ الإنشاء: {format(new Date(appointment.createdAt), "dd/MM/yyyy HH:mm", { locale: arSA })}</span>
+
+          <DropdownMenu dir="rtl">
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                disabled={isBusy}
+                onClick={(e) => e.stopPropagation()}
+                className="h-10 w-10 -mt-1 -me-1 text-muted-foreground hover:text-foreground shrink-0 rounded-full"
+                aria-label="المزيد من الإجراءات"
+              >
+                <MoreVertical className="h-5 w-5" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" collisionPadding={12} className="w-44">
+              <DropdownMenuItem
+                onSelect={() => onEdit(appointment)}
+                className="cursor-pointer gap-2"
+              >
+                <Edit3 className="h-4 w-4 text-primary" />
+                <span>تعديل الموعد</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem asChild className="cursor-pointer gap-2">
+                <Link href={`/patients/${appointment.patientId}`}>
+                  <FileText className="h-4 w-4 text-primary" />
+                  <span>عرض السجل</span>
+                </Link>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                onSelect={() => onRequestDelete(appointment)}
+                className="cursor-pointer gap-2 text-destructive focus:text-destructive focus:bg-destructive/10"
+              >
+                <Trash2 className="h-4 w-4" />
+                <span>حذف الموعد</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+
+        {/* Patient Name + Clickable Phone (tel:) */}
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-1.5 sm:gap-x-4 sm:gap-y-1 min-w-0">
+          <Link
+            href={`/patients/${appointment.patientId}`}
+            className="text-base sm:text-lg font-bold text-primary hover:underline break-words leading-snug min-w-0"
+          >
+            {appointment.patientName}
+          </Link>
+
+          {telHref ? (
+            <a
+              href={telHref}
+              onClick={(e) => e.stopPropagation()}
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground hover:text-primary hover:underline underline-offset-4 w-fit select-text"
+              aria-label={`اتصال بالمريض ${appointment.patientName} على الرقم ${displayPhone}`}
+            >
+              <Phone className="h-4 w-4 text-primary shrink-0" />
+              <span dir="ltr" className="font-mono">
+                {displayPhone}
+              </span>
+            </a>
+          ) : displayPhone ? (
+            <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground w-fit select-text">
+              <Phone className="h-4 w-4 text-primary shrink-0" />
+              <span dir="ltr" className="font-mono">
+                {displayPhone}
+              </span>
+            </span>
+          ) : null}
+        </div>
+
+        {/* Doctor + Optional Date (only when not grouped by day) */}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs sm:text-sm text-muted-foreground min-w-0">
+          <span className="inline-flex items-center gap-1.5">
+            <UserCheck className="h-4 w-4 text-primary/80 shrink-0" />
+            <span>
+              الطبيب:{' '}
+              <span className="font-medium text-foreground">{doctorLabel}</span>
+            </span>
+          </span>
+
+          {showDate ? (
+            <span className="inline-flex items-center gap-1.5">
+              <CalendarIcon className="h-4 w-4 text-primary/80 shrink-0" />
+              <span>{formattedDate}</span>
+            </span>
+          ) : null}
+        </div>
+
+        {/* Notes (rendered only when non-empty; clamped to 2 lines with toggle) */}
+        {trimmedNotes ? (
+          <div className="rounded-lg bg-muted/50 px-3 py-2 text-xs sm:text-sm space-y-1 min-w-0">
+            <div className="flex items-start gap-2 min-w-0">
+              <StickyNote className="h-4 w-4 text-muted-foreground mt-0.5 shrink-0" />
+              <p
+                ref={notesRef}
+                className={`text-foreground leading-relaxed break-words flex-1 min-w-0 ${
+                  isNotesExpanded ? '' : 'line-clamp-2'
+                }`}
+              >
+                {trimmedNotes}
+              </p>
+            </div>
+            {(isNotesTruncated || isNotesExpanded) && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setIsNotesExpanded((prev) => !prev);
+                }}
+                className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline ps-6"
+              >
+                {isNotesExpanded ? (
+                  <>
+                    <span>عرض أقل</span>
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  </>
+                ) : (
+                  <>
+                    <span>عرض المزيد</span>
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  </>
+                )}
+              </button>
+            )}
+          </div>
+        ) : null}
+
+        {/* Bottom Primary Actions: Status Change + WhatsApp Reminder */}
+        <div className="grid grid-cols-2 sm:flex sm:items-center sm:justify-between gap-2 pt-3 border-t min-w-0">
+          <div className="min-w-0 sm:w-[160px]">
+            <Select
+              value={appointment.status}
+              onValueChange={(value) => onStatusChange(appointment, value)}
+              disabled={isBusy}
+            >
+              <SelectTrigger
+                className="h-10 sm:h-9 w-full text-xs font-medium"
+                aria-label={`تغيير حالة موعد ${appointment.patientName}`}
+              >
+                {isUpdatingStatus ? (
+                  <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                    <span>جاري الحفظ...</span>
+                  </span>
+                ) : (
+                  <SelectValue />
+                )}
+              </SelectTrigger>
+              <SelectContent>
+                {APPOINTMENT_STATUS_OPTIONS.map((option) => (
+                  <SelectItem key={option.value} value={option.value} className="text-xs">
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+
+          {whatsAppUrl ? (
+            <Button
+              variant="outline"
+              size="sm"
+              asChild
+              className="h-10 sm:h-9 w-full sm:w-auto sm:px-4 border-emerald-600/40 text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
+            >
+              <a
+                href={whatsAppUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) => e.stopPropagation()}
+                aria-label={`تذكير واتساب للمريض ${appointment.patientName}`}
+              >
+                <MessageCircle className="ms-1.5 h-4 w-4 shrink-0" />
+                <span>تذكير واتساب</span>
+              </a>
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled
+              className="h-10 sm:h-9 w-full sm:w-auto sm:px-4"
+              title="رقم الهاتف غير صالح أو غير متوفر لإرسال رسالة واتساب"
+            >
+              <MessageCircle className="ms-1.5 h-4 w-4 shrink-0" />
+              <span>تذكير واتساب</span>
+            </Button>
+          )}
         </div>
       </CardContent>
-      <CardFooter className="p-4 flex justify-end gap-2 border-t pt-3">
-        <Button variant="outline" size="sm" onClick={() => onEdit(appointment)}>
-          <Edit3 className="ms-1 h-4 w-4" />
-          تعديل
-        </Button>
-        <AlertDialog>
-          <AlertDialogTrigger asChild>
-            <Button variant="destructive" size="sm">
-              <Trash2 className="ms-1 h-4 w-4" />
-              حذف
-            </Button>
-          </AlertDialogTrigger>
-          <AlertDialogContent dir="rtl">
-            <AlertDialogHeader>
-              <AlertDialogTitle>هل أنت متأكد تمامًا؟</AlertDialogTitle>
-              <AlertDialogDescription>
-                هذا الإجراء لا يمكن التراجع عنه. سيؤدي هذا إلى حذف بيانات الموعد بشكل دائم.
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>إلغاء</AlertDialogCancel>
-              <AlertDialogAction onClick={() => onDelete(appointment.id)} className="bg-destructive hover:bg-destructive/90">
-                نعم، قم بالحذف
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
-      </CardFooter>
     </Card>
   );
 }

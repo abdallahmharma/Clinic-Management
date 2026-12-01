@@ -23,6 +23,8 @@ import {
   Phone,
   Calendar,
   User,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { PatientForm } from '@/components/patients/PatientForm';
@@ -33,7 +35,12 @@ import {
   type PatientSortBy,
   type SortOrder,
 } from '@/lib/api';
-import { buildWhatsAppUrl, formatJordanLocalPhone, formatPatientAge } from '@/lib/utils';
+import {
+  buildPhoneTelHref,
+  buildWhatsAppUrl,
+  formatJordanLocalPhone,
+  formatPatientAge,
+} from '@/lib/utils';
 import { useToast } from '@/hooks/use-toast';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -153,9 +160,20 @@ export default function PatientsPage() {
     scopeLabel?: string;
   } | null>(null);
 
+  const [copiedPatientId, setCopiedPatientId] = React.useState<string | null>(null);
+
   const hasLoadedRef = React.useRef(false);
   const latestRequestIdRef = React.useRef(0);
   const debouncedSearchRef = React.useRef('');
+  const copyResetTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  React.useEffect(() => {
+    return () => {
+      if (copyResetTimeoutRef.current) {
+        clearTimeout(copyResetTimeoutRef.current);
+      }
+    };
+  }, []);
 
   // Debounce search input & reset to page 1 only when effective search term changes
   React.useEffect(() => {
@@ -376,6 +394,52 @@ export default function PatientsPage() {
     setPrintPayload({ patients: patientsToPrint, scopeLabel });
   }, []);
 
+  const handleCopyPhone = React.useCallback(
+    async (e: React.MouseEvent, patientId: string, phoneText: string) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!phoneText) return;
+
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(phoneText);
+        } else {
+          const textarea = document.createElement('textarea');
+          textarea.value = phoneText;
+          textarea.setAttribute('readonly', '');
+          textarea.style.position = 'fixed';
+          textarea.style.opacity = '0';
+          document.body.appendChild(textarea);
+          textarea.select();
+          document.execCommand('copy');
+          document.body.removeChild(textarea);
+        }
+
+        setCopiedPatientId(patientId);
+        if (copyResetTimeoutRef.current) {
+          clearTimeout(copyResetTimeoutRef.current);
+        }
+        copyResetTimeoutRef.current = setTimeout(() => {
+          setCopiedPatientId((prev) => (prev === patientId ? null : prev));
+        }, 2000);
+
+        toast({
+          title: 'تم النسخ',
+          description: `تم نسخ رقم الهاتف ${phoneText}`,
+          duration: 2000,
+        });
+      } catch (error) {
+        console.error('Copy phone error:', error);
+        toast({
+          title: 'تعذر النسخ',
+          description: 'يرجى نسخ الرقم يدوياً.',
+          variant: 'destructive',
+        });
+      }
+    },
+    [toast]
+  );
+
   const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
   const safeCurrentPage = Math.min(currentPage, totalPages);
   const displayStart = totalCount === 0 ? 0 : (safeCurrentPage - 1) * pageSize + 1;
@@ -525,7 +589,7 @@ export default function PatientsPage() {
                   <TableRow>
                     <TableHead className="min-w-[180px] text-right">الاسم</TableHead>
                     <TableHead className="w-[96px] text-center whitespace-nowrap">العمر</TableHead>
-                    <TableHead className="w-[150px] text-center whitespace-nowrap">رقم الهاتف</TableHead>
+                    <TableHead className="w-[172px] text-center whitespace-nowrap">رقم الهاتف</TableHead>
                     <TableHead className="w-[152px] text-center whitespace-nowrap">تاريخ التسجيل</TableHead>
                     <TableHead className="w-[84px] text-center whitespace-nowrap">الصورة</TableHead>
                     <TableHead className="w-[240px] text-center whitespace-nowrap">الإجراءات</TableHead>
@@ -624,6 +688,8 @@ export default function PatientsPage() {
                     phone: patient.phone,
                     patientName: patient.name,
                   });
+                  const displayPhone = formatJordanLocalPhone(patient.phone);
+                  const telHref = buildPhoneTelHref(patient.phone);
                   const formattedAge = formatPatientAge(patient.age);
                   const formattedCreatedAt = format(
                     new Date(patient.createdAt),
@@ -666,12 +732,26 @@ export default function PatientsPage() {
                           </Link>
 
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                            <span className="inline-flex items-center gap-1 text-foreground font-medium">
-                              <Phone className="h-3.5 w-3.5 text-primary shrink-0" />
-                              <span dir="ltr" className="font-mono">
-                                {formatJordanLocalPhone(patient.phone)}
+                            {telHref ? (
+                              <a
+                                href={telHref}
+                                onClick={(e) => e.stopPropagation()}
+                                className="inline-flex items-center gap-1 text-primary hover:underline underline-offset-2 font-medium py-0.5 select-text"
+                                aria-label={`اتصال بالرقم ${displayPhone}`}
+                              >
+                                <Phone className="h-3.5 w-3.5 text-primary shrink-0" />
+                                <span dir="ltr" className="font-mono">
+                                  {displayPhone}
+                                </span>
+                              </a>
+                            ) : displayPhone ? (
+                              <span className="inline-flex items-center gap-1 text-foreground font-medium">
+                                <Phone className="h-3.5 w-3.5 text-primary shrink-0" />
+                                <span dir="ltr" className="font-mono select-text">
+                                  {displayPhone}
+                                </span>
                               </span>
-                            </span>
+                            ) : null}
 
                             {formattedAge ? (
                               <span className="inline-flex items-center gap-1 tabular-nums">
@@ -795,7 +875,7 @@ export default function PatientsPage() {
                     <TableHead className="w-[96px] text-center font-semibold whitespace-nowrap">
                       العمر
                     </TableHead>
-                    <TableHead className="w-[150px] text-center font-semibold whitespace-nowrap">
+                    <TableHead className="w-[172px] text-center font-semibold whitespace-nowrap">
                       رقم الهاتف
                     </TableHead>
                     <TableHead
@@ -846,6 +926,8 @@ export default function PatientsPage() {
                       phone: patient.phone,
                       patientName: patient.name,
                     });
+                    const displayPhone = formatJordanLocalPhone(patient.phone);
+                    const telHref = buildPhoneTelHref(patient.phone);
 
                     return (
                       <TableRow key={patient.id}>
@@ -863,12 +945,41 @@ export default function PatientsPage() {
                         </TableCell>
 
                         <TableCell className="text-center whitespace-nowrap">
-                          <span
-                            dir="ltr"
-                            className="inline-block font-mono text-sm text-muted-foreground"
-                          >
-                            {formatJordanLocalPhone(patient.phone)}
-                          </span>
+                          {telHref ? (
+                            <div className="inline-flex items-center justify-center gap-1" dir="ltr">
+                              <a
+                                href={telHref}
+                                onClick={(e) => e.stopPropagation()}
+                                className="font-mono text-sm text-foreground/90 hover:text-primary hover:underline underline-offset-4 transition-colors select-text"
+                                title={`اتصال بالرقم ${displayPhone}`}
+                                aria-label={`اتصال بالرقم ${displayPhone}`}
+                              >
+                                {displayPhone}
+                              </a>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                onClick={(e) => handleCopyPhone(e, patient.id, displayPhone)}
+                                className="h-7 w-7 text-muted-foreground hover:text-primary shrink-0"
+                                title="نسخ رقم الهاتف"
+                                aria-label={`نسخ رقم هاتف ${patient.name}`}
+                              >
+                                {copiedPatientId === patient.id ? (
+                                  <Check className="h-3.5 w-3.5 text-emerald-600" />
+                                ) : (
+                                  <Copy className="h-3.5 w-3.5" />
+                                )}
+                              </Button>
+                            </div>
+                          ) : (
+                            <span
+                              dir="ltr"
+                              className="inline-block font-mono text-sm text-muted-foreground select-text"
+                            >
+                              {displayPhone || '—'}
+                            </span>
+                          )}
                         </TableCell>
 
                         <TableCell className="text-center whitespace-nowrap text-muted-foreground">

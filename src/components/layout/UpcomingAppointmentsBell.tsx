@@ -2,11 +2,16 @@
 
 import * as React from 'react';
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import {
   Bell,
+  BellOff,
+  BellRing,
   CalendarClock,
   Check,
   Clock,
+  Info,
+  Loader2,
   MessageCircle,
   RotateCcw,
 } from 'lucide-react';
@@ -15,6 +20,8 @@ import { Badge } from '@/components/ui/badge';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { AppointmentStatusBadge } from '@/components/appointments/AppointmentStatusBadge';
 import { buildWhatsAppUrl } from '@/lib/utils';
+import { isSupabaseConfigured } from '@/lib/supabaseClient';
+import { useAuth } from './AuthProvider';
 import {
   formatMinutesRemainingArabic,
   useUpcomingAppointments,
@@ -22,13 +29,22 @@ import {
 import { buildUpcomingHourReminderMessage } from './UpcomingAppointmentsBanner';
 
 export function UpcomingAppointmentsBell() {
+  const pathname = usePathname();
+  const { user, isSigningOut } = useAuth();
   const [open, setOpen] = React.useState(false);
   const {
     upcomingWithinHour,
     pendingNotifications,
+    notificationStatus,
+    isRequestingNotificationPermission,
+    requestNotificationPermission,
     dismissAppointment,
     restoreAppointment,
   } = useUpcomingAppointments();
+
+  if (pathname === '/login' || isSigningOut || (isSupabaseConfigured && !user)) {
+    return null;
+  }
 
   const pendingCount = pendingNotifications.length;
   const totalHourCount = upcomingWithinHour.length;
@@ -63,6 +79,7 @@ export function UpcomingAppointmentsBell() {
 
       <PopoverContent
         align="end"
+        collisionPadding={12}
         className="w-[calc(100vw-2rem)] sm:w-96 p-0"
         dir="rtl"
       >
@@ -76,7 +93,100 @@ export function UpcomingAppointmentsBell() {
           </Badge>
         </div>
 
-        <div className="max-h-80 overflow-y-auto p-3 space-y-2.5">
+        {/* Device / Browser Notification Permission Control */}
+        <div className="border-b px-3.5 py-2.5 bg-muted/15 text-xs space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium text-foreground inline-flex items-center gap-1.5">
+              {notificationStatus === 'granted' ? (
+                <BellRing className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+              ) : notificationStatus === 'denied' ? (
+                <BellOff className="h-3.5 w-3.5 text-destructive shrink-0" />
+              ) : (
+                <Bell className="h-3.5 w-3.5 text-primary shrink-0" />
+              )}
+              <span>إشعارات الجهاز:</span>
+            </span>
+
+            {notificationStatus === 'granted' ? (
+              <Badge
+                variant="outline"
+                className="border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 text-[11px]"
+              >
+                مفعّل
+              </Badge>
+            ) : notificationStatus === 'denied' ? (
+              <Badge
+                variant="outline"
+                className="border-destructive/40 bg-destructive/10 text-destructive text-[11px]"
+              >
+                محظور
+              </Badge>
+            ) : notificationStatus === 'ios_requires_home_screen' ||
+              notificationStatus === 'unsupported' ? (
+              <Badge variant="secondary" className="text-[11px]">
+                غير مدعوم
+              </Badge>
+            ) : (
+              <Badge variant="outline" className="text-[11px]">
+                غير مفعّل
+              </Badge>
+            )}
+          </div>
+
+          {notificationStatus === 'default' && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => void requestNotificationPermission()}
+              disabled={isRequestingNotificationPermission}
+              className="h-8 w-full text-xs justify-center border-primary/30 text-primary hover:bg-primary/5"
+            >
+              {isRequestingNotificationPermission ? (
+                <Loader2 className="ms-1.5 h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <BellRing className="ms-1.5 h-3.5 w-3.5" />
+              )}
+              <span>
+                {isRequestingNotificationPermission
+                  ? 'جاري طلب الإذن...'
+                  : 'تفعيل إشعارات الجهاز'}
+              </span>
+            </Button>
+          )}
+
+          {notificationStatus === 'denied' && (
+            <p className="text-[11px] text-muted-foreground leading-relaxed flex items-start gap-1.5">
+              <Info className="h-3.5 w-3.5 mt-0.5 shrink-0 text-destructive" />
+              <span>
+                تم حظر الإشعارات في هذا المتصفح. لتفعيلها افتح إعدادات الموقع (بجانب
+                شريط العنوان) واسمح بالإشعارات.
+              </span>
+            </p>
+          )}
+
+          {notificationStatus === 'ios_requires_home_screen' && (
+            <p className="text-[11px] text-muted-foreground leading-relaxed flex items-start gap-1.5">
+              <Info className="h-3.5 w-3.5 mt-0.5 shrink-0 text-amber-600" />
+              <span>
+                على أجهزة iPhone وiPad، أضف الموقع إلى الشاشة الرئيسية (Add to Home
+                Screen) وافتحه من الأيقونة لتفعيل إشعارات الجهاز.
+              </span>
+            </p>
+          )}
+
+          {notificationStatus === 'unsupported' && (
+            <p className="text-[11px] text-muted-foreground leading-relaxed flex items-start gap-1.5">
+              <Info className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+              <span>
+                إشعارات الجهاز غير مدعومة على هذا المتصفح أو الجهاز حالياً، وسيستمر
+                عرض التنبيهات داخل النظام.
+              </span>
+            </p>
+          )}
+        </div>
+
+        <div className="max-h-72 overflow-y-auto p-3 space-y-2.5">
           {upcomingWithinHour.length === 0 ? (
             <div className="py-6 text-center text-xs text-muted-foreground space-y-1.5">
               <Clock className="h-8 w-8 mx-auto opacity-40" />
@@ -84,7 +194,8 @@ export function UpcomingAppointmentsBell() {
                 لا توجد مواعيد نشطة خلال الساعة القادمة
               </p>
               <p>
-                سيظهر إشعار تلقائياً عند اقتراب أي موعد مؤكد أو قيد الانتظار خلال 60 دقيقة.
+                سيظهر إشعار تلقائياً عند اقتراب أي موعد مؤكد أو قيد الانتظار خلال 60
+                دقيقة.
               </p>
             </div>
           ) : (
@@ -116,7 +227,10 @@ export function UpcomingAppointmentsBell() {
                           {appointment.patientName}
                         </Link>
                         <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                          <span dir="ltr" className="font-semibold text-foreground tabular-nums">
+                          <span
+                            dir="ltr"
+                            className="font-semibold text-foreground tabular-nums"
+                          >
                             {timeShort}
                           </span>
                           <span>·</span>

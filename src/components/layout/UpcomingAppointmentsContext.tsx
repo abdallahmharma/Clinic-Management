@@ -1,14 +1,24 @@
 "use client";
 
 import * as React from 'react';
+import { usePathname, useRouter } from 'next/navigation';
 import { format } from 'date-fns';
 import type { Appointment } from '@/lib/types';
 import { getAppointmentsByDate } from '@/lib/api';
 import { isSupabaseConfigured } from '@/lib/supabaseClient';
 import { isActiveUpcomingStatus } from '@/lib/appointment-status';
+import { useAuth } from './AuthProvider';
 
 export const APPOINTMENTS_UPDATED_EVENT = 'clinic:appointments-updated';
 const STORAGE_KEY_PREFIX = 'clinic_upcoming_hour_dismissed_';
+const NOTIFIED_STORAGE_KEY_PREFIX = 'clinic_upcoming_hour_notified_';
+
+export type DeviceNotificationStatus =
+  | 'unsupported'
+  | 'ios_requires_home_screen'
+  | 'default'
+  | 'granted'
+  | 'denied';
 
 export interface UpcomingHourAppointment {
   appointment: Appointment;
@@ -21,6 +31,9 @@ interface UpcomingAppointmentsContextValue {
   upcomingWithinHour: UpcomingHourAppointment[];
   pendingNotifications: UpcomingHourAppointment[];
   isLoading: boolean;
+  notificationStatus: DeviceNotificationStatus;
+  isRequestingNotificationPermission: boolean;
+  requestNotificationPermission: () => Promise<DeviceNotificationStatus>;
   dismissAppointment: (appointmentId: string) => void;
   restoreAppointment: (appointmentId: string) => void;
   dismissAllPending: () => void;
@@ -30,14 +43,10 @@ interface UpcomingAppointmentsContextValue {
 const UpcomingAppointmentsContext =
   React.createContext<UpcomingAppointmentsContextValue | null>(null);
 
-function getStorageKeyForDate(dateString: string): string {
-  return `${STORAGE_KEY_PREFIX}${dateString}`;
-}
-
-function readDismissedIdsForDate(dateString: string): Set<string> {
+function readStringSetForDate(prefix: string, dateString: string): Set<string> {
   if (typeof window === 'undefined') return new Set();
   try {
-    const key = getStorageKeyForDate(dateString);
+    const key = `${prefix}${dateString}`;
     const raw = window.localStorage.getItem(key);
     if (!raw) return new Set();
     const parsed = JSON.parse(raw);
@@ -48,17 +57,21 @@ function readDismissedIdsForDate(dateString: string): Set<string> {
   }
 }
 
-function writeDismissedIdsForDate(dateString: string, ids: Set<string>): void {
+function writeStringSetForDate(
+  prefix: string,
+  dateString: string,
+  ids: Set<string>
+): void {
   if (typeof window === 'undefined') return;
   try {
-    const currentKey = getStorageKeyForDate(dateString);
+    const currentKey = `${prefix}${dateString}`;
     window.localStorage.setItem(currentKey, JSON.stringify(Array.from(ids)));
 
-    // Clean up older days' dismissal keys so localStorage stays tidy
+    // Clean up older days' keys so localStorage stays tidy
     const keysToDelete: string[] = [];
     for (let i = 0; i < window.localStorage.length; i++) {
       const k = window.localStorage.key(i);
-      if (k && k.startsWith(STORAGE_KEY_PREFIX) && k !== currentKey) {
+      if (k && k.startsWith(prefix) && k !== currentKey) {
         keysToDelete.push(k);
       }
     }
@@ -67,6 +80,93 @@ function writeDismissedIdsForDate(dateString: string, ids: Set<string>): void {
     }
   } catch {
     // Ignore storage quota or privacy-mode errors
+  }
+}
+
+function detectDeviceNotificationStatus(): DeviceNotificationStatus {
+  if (typeof window === 'undefined') {
+    return 'unsupported';
+  }
+
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  const platform = typeof navigator !== 'undefined' ? navigator.platform : '';
+  const maxTouchPoints =
+    typeof navigator !== 'undefined' ? navigator.maxTouchPoints || 0 : 0;
+  const isIos =
+    /iPad|iPhone|iPod/.test(ua) || (platform === 'MacIntel' && maxTouchPoints > 1);
+  const isStandalone =
+    window.matchMedia?.('(display-mode: standalone)').matches ||
+    (typeof navigator !== 'undefined' &&
+      (navigator as { standalone?: boolean }).standalone === true);
+
+  if (
+    !window.isSecureContext ||
+    !('Notification' in window) ||
+    typeof window.Notification === 'undefined'
+  ) {
+    if (isIos && !isStandalone) {
+      return 'ios_requires_home_screen';
+    }
+    return 'unsupported';
+  }
+
+  const perm = window.Notification.permission;
+  if (perm === 'granted' || perm === 'denied' || perm === 'default') {
+    return perm;
+  }
+  return 'unsupported';
+}
+
+function buildNotifiedKey(appointment: Appointment, timeShort: string): string {
+  return `${appointment.id}__${appointment.date}__${timeShort}`;
+}
+
+async function showBrowserNotification(params: {
+  title: string;
+  body: string;
+  tag: string;
+  onClick?: () => void;
+}): Promise<boolean> {
+  if (typeof window === 'undefined' || !('Notification' in window)) {
+    return false;
+  }
+  if (window.Notification.permission !== 'granted') {
+    return false;
+  }
+
+  const options: NotificationOptions = {
+    body: params.body,
+    dir: 'rtl',
+    lang: 'ar',
+    tag: params.tag,
+  };
+
+  try {
+    if ('serviceWorker' in navigator) {
+      const registration = await navigator.serviceWorker.getRegistration();
+      if (registration && typeof registration.showNotification === 'function') {
+        await registration.showNotification(params.title, options);
+        return true;
+      }
+    }
+  } catch {
+    // Fall back to direct Notification constructor below
+  }
+
+  try {
+    const notification = new window.Notification(params.title, options);
+    notification.onclick = () => {
+      try {
+        window.focus();
+        params.onClick?.();
+        notification.close();
+      } catch {
+        // ignore focus errors
+      }
+    };
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -123,22 +223,74 @@ export function UpcomingAppointmentsProvider({
 }: {
   children: React.ReactNode;
 }) {
+  const pathname = usePathname();
+  const router = useRouter();
+  const { user, isAuthLoading, isSigningOut } = useAuth();
+  const canPollAppointments =
+    isSupabaseConfigured &&
+    pathname !== '/login' &&
+    !isAuthLoading &&
+    !isSigningOut &&
+    Boolean(user);
+
   const [now, setNow] = React.useState<Date>(() => new Date());
   const [todayAppointments, setTodayAppointments] = React.useState<Appointment[]>([]);
   const [dismissedIds, setDismissedIds] = React.useState<Set<string>>(() => new Set());
+  const [notifiedKeys, setNotifiedKeys] = React.useState<Set<string>>(() => new Set());
   const [isLoading, setIsLoading] = React.useState(false);
+  const [notificationStatus, setNotificationStatus] =
+    React.useState<DeviceNotificationStatus>('unsupported');
+  const [isRequestingNotificationPermission, setIsRequestingNotificationPermission] =
+    React.useState(false);
 
   const todayString = format(now, 'yyyy-MM-dd');
   const activeDateRef = React.useRef<string>(todayString);
+  const notifiedKeysRef = React.useRef<Set<string>>(new Set());
 
-  // Sync dismissed IDs whenever date changes (or on initial client mount)
+  // Sync dismissed & notified keys whenever date changes (or on initial client mount)
   React.useEffect(() => {
     activeDateRef.current = todayString;
-    setDismissedIds(readDismissedIdsForDate(todayString));
+    setDismissedIds(readStringSetForDate(STORAGE_KEY_PREFIX, todayString));
+    const storedNotified = readStringSetForDate(NOTIFIED_STORAGE_KEY_PREFIX, todayString);
+    notifiedKeysRef.current = storedNotified;
+    setNotifiedKeys(storedNotified);
   }, [todayString]);
 
+  // Detect browser/device Web Notification support & listen for permission changes
+  React.useEffect(() => {
+    const syncPermissionStatus = () => {
+      setNotificationStatus(detectDeviceNotificationStatus());
+    };
+
+    syncPermissionStatus();
+
+    let permissionStatusObj: PermissionStatus | null = null;
+    if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
+      navigator.permissions
+        .query({ name: 'notifications' as PermissionName })
+        .then((status) => {
+          permissionStatusObj = status;
+          status.onchange = syncPermissionStatus;
+        })
+        .catch(() => {
+          // Permissions query for notifications may not be supported on all browsers
+        });
+    }
+
+    window.addEventListener('focus', syncPermissionStatus);
+    document.addEventListener('visibilitychange', syncPermissionStatus);
+
+    return () => {
+      if (permissionStatusObj) {
+        permissionStatusObj.onchange = null;
+      }
+      window.removeEventListener('focus', syncPermissionStatus);
+      document.removeEventListener('visibilitychange', syncPermissionStatus);
+    };
+  }, []);
+
   const fetchTodayAppointments = React.useCallback(async () => {
-    if (!isSupabaseConfigured) {
+    if (!canPollAppointments) {
       setTodayAppointments([]);
       return;
     }
@@ -153,10 +305,15 @@ export function UpcomingAppointmentsProvider({
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [canPollAppointments]);
 
-  // Fetch on mount & refresh every 60 seconds + on appointment mutation/focus
+  // Fetch on mount/auth & refresh every 60 seconds + on appointment mutation/focus
   React.useEffect(() => {
+    if (!canPollAppointments) {
+      setTodayAppointments([]);
+      return;
+    }
+
     fetchTodayAppointments();
 
     const fetchInterval = window.setInterval(() => {
@@ -192,7 +349,52 @@ export function UpcomingAppointmentsProvider({
       window.removeEventListener('focus', handleVisibilityOrFocus);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
-  }, [fetchTodayAppointments]);
+  }, [canPollAppointments, fetchTodayAppointments]);
+
+  const requestNotificationPermission =
+    React.useCallback(async (): Promise<DeviceNotificationStatus> => {
+      const currentStatus = detectDeviceNotificationStatus();
+      setNotificationStatus(currentStatus);
+
+      if (
+        currentStatus === 'unsupported' ||
+        currentStatus === 'ios_requires_home_screen' ||
+        currentStatus === 'granted' ||
+        currentStatus === 'denied'
+      ) {
+        return currentStatus;
+      }
+
+      if (typeof window === 'undefined' || !('Notification' in window)) {
+        setNotificationStatus('unsupported');
+        return 'unsupported';
+      }
+
+      setIsRequestingNotificationPermission(true);
+      try {
+        const result = await new Promise<NotificationPermission>((resolve) => {
+          const maybePromise = window.Notification.requestPermission((cbPermission) => {
+            resolve(cbPermission);
+          });
+          if (maybePromise && typeof maybePromise.then === 'function') {
+            maybePromise.then(resolve).catch(() => resolve(window.Notification.permission));
+          }
+        });
+
+        const updatedStatus: DeviceNotificationStatus =
+          result === 'granted' || result === 'denied' || result === 'default'
+            ? result
+            : detectDeviceNotificationStatus();
+        setNotificationStatus(updatedStatus);
+        return updatedStatus;
+      } catch {
+        const fallback = detectDeviceNotificationStatus();
+        setNotificationStatus(fallback);
+        return fallback;
+      } finally {
+        setIsRequestingNotificationPermission(false);
+      }
+    }, []);
 
   const dismissAppointment = React.useCallback((appointmentId: string) => {
     const dateKey = activeDateRef.current;
@@ -200,7 +402,7 @@ export function UpcomingAppointmentsProvider({
       if (prev.has(appointmentId)) return prev;
       const next = new Set(prev);
       next.add(appointmentId);
-      writeDismissedIdsForDate(dateKey, next);
+      writeStringSetForDate(STORAGE_KEY_PREFIX, dateKey, next);
       return next;
     });
   }, []);
@@ -211,12 +413,16 @@ export function UpcomingAppointmentsProvider({
       if (!prev.has(appointmentId)) return prev;
       const next = new Set(prev);
       next.delete(appointmentId);
-      writeDismissedIdsForDate(dateKey, next);
+      writeStringSetForDate(STORAGE_KEY_PREFIX, dateKey, next);
       return next;
     });
   }, []);
 
   const upcomingWithinHour = React.useMemo<UpcomingHourAppointment[]>(() => {
+    if (!canPollAppointments) {
+      return [];
+    }
+
     const items: UpcomingHourAppointment[] = [];
 
     for (const appt of todayAppointments) {
@@ -235,12 +441,62 @@ export function UpcomingAppointmentsProvider({
     }
 
     return items.sort((a, b) => a.minutesRemaining - b.minutesRemaining);
-  }, [todayAppointments, todayString, now, dismissedIds]);
+  }, [canPollAppointments, todayAppointments, todayString, now, dismissedIds]);
 
   const pendingNotifications = React.useMemo(
     () => upcomingWithinHour.filter((item) => !item.isDismissed),
     [upcomingWithinHour]
   );
+
+  // Send native browser/device notifications once per appointment (id + date + time) while authenticated
+  React.useEffect(() => {
+    if (!canPollAppointments || notificationStatus !== 'granted') {
+      return;
+    }
+
+    if (pendingNotifications.length === 0) {
+      return;
+    }
+
+    const dateKey = activeDateRef.current;
+    const unnotifiedItems = pendingNotifications.filter((item) => {
+      const key = buildNotifiedKey(item.appointment, item.timeShort);
+      return !notifiedKeysRef.current.has(key) && !notifiedKeys.has(key);
+    });
+
+    if (unnotifiedItems.length === 0) {
+      return;
+    }
+
+    // Record keys immediately before dispatching to guarantee no duplicate notifications across ticks
+    const nextKeys = new Set(notifiedKeysRef.current);
+    for (const item of unnotifiedItems) {
+      nextKeys.add(buildNotifiedKey(item.appointment, item.timeShort));
+    }
+    notifiedKeysRef.current = nextKeys;
+    setNotifiedKeys(nextKeys);
+    writeStringSetForDate(NOTIFIED_STORAGE_KEY_PREFIX, dateKey, nextKeys);
+
+    for (const { appointment, timeShort, minutesRemaining } of unnotifiedItems) {
+      const titlePrefix = minutesRemaining <= 0 ? 'موعد الآن' : 'موعد قادم خلال ساعة';
+      const title = `${titlePrefix}: ${appointment.patientName}`;
+      const bodyParts = [
+        `الوقت: ${timeShort} (${formatMinutesRemainingArabic(minutesRemaining)})`,
+      ];
+      if (appointment.type) {
+        bodyParts.push(`الجلسة: ${appointment.type}`);
+      }
+
+      void showBrowserNotification({
+        title,
+        body: bodyParts.join(' • '),
+        tag: `clinic-upcoming-${appointment.id}-${appointment.date}-${timeShort}`,
+        onClick: () => {
+          router.push(`/patients/${appointment.patientId}`);
+        },
+      });
+    }
+  }, [canPollAppointments, notificationStatus, pendingNotifications, notifiedKeys, router]);
 
   const dismissAllPending = React.useCallback(() => {
     const dateKey = activeDateRef.current;
@@ -254,7 +510,7 @@ export function UpcomingAppointmentsProvider({
         }
       }
       if (!changed) return prev;
-      writeDismissedIdsForDate(dateKey, next);
+      writeStringSetForDate(STORAGE_KEY_PREFIX, dateKey, next);
       return next;
     });
   }, [upcomingWithinHour]);
@@ -264,6 +520,9 @@ export function UpcomingAppointmentsProvider({
       upcomingWithinHour,
       pendingNotifications,
       isLoading,
+      notificationStatus,
+      isRequestingNotificationPermission,
+      requestNotificationPermission,
       dismissAppointment,
       restoreAppointment,
       dismissAllPending,
@@ -273,6 +532,9 @@ export function UpcomingAppointmentsProvider({
       upcomingWithinHour,
       pendingNotifications,
       isLoading,
+      notificationStatus,
+      isRequestingNotificationPermission,
+      requestNotificationPermission,
       dismissAppointment,
       restoreAppointment,
       dismissAllPending,

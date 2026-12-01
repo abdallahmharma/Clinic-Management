@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { createClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { Database, Json } from './database.types';
 import type {
   WhatsAppChecklistState,
@@ -271,6 +271,7 @@ export async function sendWhatsAppCloudMessage(input: {
   to: string;
   text: string;
   patientId?: string;
+  supabaseClient?: SupabaseClient<Database> | null;
 }): Promise<SendWhatsAppCloudResult> {
   const accessToken = sanitizeEnvValue(process.env.WHATSAPP_ACCESS_TOKEN);
   const phoneNumberId = sanitizeEnvValue(process.env.WHATSAPP_PHONE_NUMBER_ID);
@@ -350,7 +351,7 @@ export async function sendWhatsAppCloudMessage(input: {
   const waMessageId = messagesArr?.[0]?.id || undefined;
 
   let storedInDb = false;
-  const client = getServerSupabaseClient();
+  const client = input.supabaseClient ?? getServerSupabaseClient();
   if (client) {
     try {
       const resolvedPatientId =

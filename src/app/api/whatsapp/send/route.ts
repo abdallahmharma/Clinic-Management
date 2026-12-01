@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { getAuthenticatedServerUser } from '@/lib/supabase/server';
+import { getSupabasePublicConfig } from '@/lib/supabase/config';
 import { isSameOriginRequest, sendWhatsAppCloudMessage } from '@/lib/whatsapp-server';
 
 const sendMessageSchema = z.object({
@@ -11,6 +13,20 @@ const sendMessageSchema = z.object({
 export async function POST(request: NextRequest) {
   if (!isSameOriginRequest(request)) {
     return NextResponse.json({ error: 'Forbidden origin.' }, { status: 403 });
+  }
+
+  const supabaseConfig = getSupabasePublicConfig();
+  let authClient: Awaited<ReturnType<typeof getAuthenticatedServerUser>>['supabase'] = null;
+
+  if (supabaseConfig) {
+    const authResult = await getAuthenticatedServerUser();
+    if (!authResult.user) {
+      return NextResponse.json(
+        { error: 'غير مصرح. يرجى تسجيل الدخول أولاً.' },
+        { status: 401 }
+      );
+    }
+    authClient = authResult.supabase;
   }
 
   let body: unknown;
@@ -34,6 +50,7 @@ export async function POST(request: NextRequest) {
     to: parsed.data.to,
     text: parsed.data.message,
     patientId: parsed.data.patientId,
+    supabaseClient: authClient,
   });
 
   return NextResponse.json(result, { status: result.status });

@@ -24,6 +24,7 @@ export interface Appointment {
   date: string; // YYYY-MM-DD
   time: string; // HH:MM
   type: string; // e.g., 'Check-up', 'Consultation'
+  doctorName?: string;
   status: AppointmentStatus;
   notes?: string;
   createdAt: string; // ISO date string

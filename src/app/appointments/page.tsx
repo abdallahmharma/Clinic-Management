@@ -2,26 +2,21 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { format, parse } from 'date-fns';
+import { addDays, format, parse } from 'date-fns';
 import { arSA } from 'date-fns/locale';
 import {
+  AlertTriangle,
   Calendar as CalendarIcon,
   CalendarClock,
   CalendarDays,
   CalendarHeart,
   Clock,
-  Edit3,
-  FileText,
   Loader2,
-  MessageCircle,
   MessageSquare,
-  Phone,
   PlusCircle,
   RefreshCw,
   Search,
-  StickyNote,
-  Stethoscope,
-  Trash2,
+  SearchX,
   X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -33,13 +28,6 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Calendar } from '@/components/ui/calendar';
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
-import {
   AlertDialog,
   AlertDialogAction,
   AlertDialogCancel,
@@ -49,8 +37,8 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { AppointmentCard } from '@/components/appointments/AppointmentCard';
 import { AppointmentForm } from '@/components/appointments/AppointmentForm';
-import { AppointmentStatusBadge } from '@/components/appointments/AppointmentStatusBadge';
 import { WhatsAppConnectDialog } from '@/components/whatsapp/WhatsAppConnectDialog';
 import type { Appointment, AppointmentStatus, Patient } from '@/lib/types';
 import {
@@ -65,7 +53,7 @@ import {
   deleteAppointment as apiDeleteAppointment,
   updateAppointment as apiUpdateAppointment,
 } from '@/lib/api';
-import { buildWhatsAppUrl, doesPatientMatchSearch, formatJordanLocalPhone } from '@/lib/utils';
+import { doesPatientMatchSearch, formatJordanLocalPhone } from '@/lib/utils';
 import { useToast } from '@/hooks/use-toast';
 
 type FilterMode = 'today' | 'upcoming' | 'all' | 'date';
@@ -73,6 +61,7 @@ type StatusFilter = 'all' | AppointmentStatus;
 
 interface EnrichedAppointment {
   appointment: Appointment;
+  rawPhone: string;
   phone: string;
   formattedDate: string;
   isToday: boolean;
@@ -82,11 +71,18 @@ interface EnrichedAppointment {
   searchableText: string;
 }
 
+interface AppointmentDayGroup {
+  date: string;
+  heading: string;
+  items: EnrichedAppointment[];
+}
+
 export default function AppointmentsPage() {
   const [appointments, setAppointments] = React.useState<Appointment[]>([]);
   const [patients, setPatients] = React.useState<Patient[]>([]);
   const [isLoading, setIsLoading] = React.useState(true);
   const [isRefreshing, setIsRefreshing] = React.useState(false);
+  const [fetchError, setFetchError] = React.useState<string | null>(null);
 
   const [filterMode, setFilterMode] = React.useState<FilterMode>('today');
   const [statusFilter, setStatusFilter] = React.useState<StatusFilter>('all');
@@ -106,6 +102,7 @@ export default function AppointmentsPage() {
   const hasLoadedRef = React.useRef(false);
 
   const fetchData = React.useCallback(async () => {
+    setFetchError(null);
     if (hasLoadedRef.current) {
       setIsRefreshing(true);
     } else {
@@ -122,6 +119,7 @@ export default function AppointmentsPage() {
       hasLoadedRef.current = true;
     } catch (error) {
       console.error("Fetch appointments data error:", error);
+      setFetchError("تعذر تحميل بيانات المواعيد. يرجى التحقق من الاتصال والمحاولة مرة أخرى.");
       toast({ title: "خطأ", description: "فشل في تحميل بيانات المواعيد.", variant: "destructive" });
     } finally {
       setIsLoading(false);
@@ -233,6 +231,8 @@ export default function AppointmentsPage() {
 
   const now = new Date();
   const todayString = format(now, 'yyyy-MM-dd');
+  const tomorrowString = format(addDays(now, 1), 'yyyy-MM-dd');
+  const yesterdayString = format(addDays(now, -1), 'yyyy-MM-dd');
   const currentTimeString = format(now, 'HH:mm');
   const todayHeaderLabel = React.useMemo(
     () => format(new Date(), 'EEEE، d MMMM yyyy', { locale: arSA }),
@@ -274,6 +274,7 @@ export default function AppointmentsPage() {
         const searchableText = [
           appointment.patientName,
           appointment.type,
+          appointment.doctorName || '',
           getAppointmentStatusLabel(appointment.status),
           phone,
           rawPhone,
@@ -285,6 +286,7 @@ export default function AppointmentsPage() {
 
         return {
           appointment,
+          rawPhone,
           phone,
           formattedDate,
           isToday,
@@ -361,9 +363,51 @@ export default function AppointmentsPage() {
       return [...filtered].sort((a, b) => a.timestamp - b.timestamp);
     }
 
-    // For 'all', newest first
+    // For 'all', newest day first
     return [...filtered].sort((a, b) => b.timestamp - a.timestamp);
   }, [modeScopedAppointments, statusFilter, filterMode]);
+
+  const isMultiDayMode = filterMode === 'upcoming' || filterMode === 'all';
+
+  const groupedByDay = React.useMemo<AppointmentDayGroup[]>(() => {
+    if (!isMultiDayMode) return [];
+
+    const groupsMap = new Map<string, AppointmentDayGroup>();
+    for (const item of visibleAppointments) {
+      const dateKey = item.appointment.date;
+      let existing = groupsMap.get(dateKey);
+      if (!existing) {
+        let heading = item.formattedDate;
+        if (dateKey === todayString) {
+          heading = `اليوم — ${item.formattedDate}`;
+        } else if (dateKey === tomorrowString) {
+          heading = `غداً — ${item.formattedDate}`;
+        } else if (dateKey === yesterdayString) {
+          heading = `أمس — ${item.formattedDate}`;
+        }
+
+        existing = {
+          date: dateKey,
+          heading,
+          items: [],
+        };
+        groupsMap.set(dateKey, existing);
+      }
+      existing.items.push(item);
+    }
+
+    const groups = Array.from(groupsMap.values());
+    groups.sort((a, b) =>
+      filterMode === 'upcoming' ? a.date.localeCompare(b.date) : b.date.localeCompare(a.date)
+    );
+
+    // Within each day heading, order appointments chronologically from earliest to latest
+    for (const group of groups) {
+      group.items.sort((a, b) => a.timestamp - b.timestamp);
+    }
+
+    return groups;
+  }, [isMultiDayMode, visibleAppointments, filterMode, todayString, tomorrowString, yesterdayString]);
 
   const deleteConfirmDateLabel = React.useMemo(() => {
     if (!appointmentToDelete) return "غير محدد";
@@ -389,14 +433,16 @@ export default function AppointmentsPage() {
     }
   }, [filterMode, selectedDateLabel]);
 
+  const hasActiveSearchOrStatusFilter = Boolean(searchTerm.trim()) || statusFilter !== 'all';
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5 sm:space-y-6 min-w-0 overflow-x-hidden">
       {/* Header */}
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
         <div>
-          <h1 className="text-3xl font-bold text-primary flex items-center gap-2.5">
-            <CalendarClock className="h-8 w-8" />
-            {activeHeading}
+          <h1 className="text-2xl sm:text-3xl font-bold text-primary flex items-center gap-2.5">
+            <CalendarClock className="h-7 w-7 sm:h-8 sm:w-8 shrink-0" />
+            <span>{activeHeading}</span>
           </h1>
           <p className="text-sm text-muted-foreground mt-1">
             اليوم: <span className="font-medium text-foreground">{todayHeaderLabel}</span>
@@ -405,49 +451,58 @@ export default function AppointmentsPage() {
           </p>
         </div>
 
-        <div className="flex flex-wrap gap-2 w-full md:w-auto">
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => setIsWhatsAppConnectOpen(true)}
-            className="flex-shrink-0 border-emerald-200 text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800"
-          >
-            <MessageSquare className="ms-2 h-4 w-4" />
-            ربط واتساب
-          </Button>
-          <Button onClick={fetchData} variant="outline" disabled={isLoading || isRefreshing} className="flex-shrink-0">
-            {isLoading || isRefreshing ? (
-              <Loader2 className="ms-2 h-4 w-4 animate-spin" />
-            ) : (
-              <RefreshCw className="ms-2 h-4 w-4" />
-            )}
-            {isRefreshing ? 'جاري التحديث...' : 'تحديث'}
-          </Button>
+        <div className="flex flex-col-reverse md:flex-row md:items-center gap-2.5 w-full md:w-auto">
+          <div className="grid grid-cols-2 gap-2.5 w-full md:flex md:w-auto md:items-center">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setIsWhatsAppConnectOpen(true)}
+              className="h-10 w-full md:w-auto justify-center border-emerald-200 text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800"
+            >
+              <MessageSquare className="ms-2 h-4 w-4 shrink-0" />
+              <span>ربط واتساب</span>
+            </Button>
+            <Button
+              onClick={fetchData}
+              variant="outline"
+              disabled={isLoading || isRefreshing}
+              className="h-10 w-full md:w-auto justify-center"
+            >
+              {isLoading || isRefreshing ? (
+                <Loader2 className="ms-2 h-4 w-4 shrink-0 animate-spin" />
+              ) : (
+                <RefreshCw className="ms-2 h-4 w-4 shrink-0" />
+              )}
+              <span>{isRefreshing ? 'جاري التحديث...' : 'تحديث'}</span>
+            </Button>
+          </div>
           <Button
             onClick={handleAddAppointment}
             size="lg"
-            className="flex-shrink-0"
+            className="h-11 md:h-10 w-full md:w-auto justify-center font-semibold shadow-sm"
             disabled={isLoading || patients.length === 0}
           >
-            <PlusCircle className="ms-2 h-5 w-5" />
-            إضافة موعد جديد
+            <PlusCircle className="ms-2 h-5 w-5 shrink-0" />
+            <span>إضافة موعد جديد</span>
           </Button>
         </div>
       </div>
 
       {/* Quick Filters + Search Bar */}
       <Card className="shadow-sm">
-        <CardContent className="p-4 space-y-4">
-          <div className="flex flex-wrap items-center gap-2">
+        <CardContent className="p-3.5 sm:p-4 space-y-3.5 sm:space-y-4">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
             <Button
               type="button"
               size="sm"
               variant={filterMode === 'today' ? 'default' : 'outline'}
               onClick={() => setFilterMode('today')}
-              className="gap-1.5"
+              className="h-10 sm:h-9 w-full sm:w-auto justify-between sm:justify-center gap-1.5 px-3"
             >
-              <Clock className="h-4 w-4" />
-              اليوم
+              <span className="inline-flex items-center gap-1.5">
+                <Clock className="h-4 w-4 shrink-0" />
+                <span>اليوم</span>
+              </span>
               <Badge variant={filterMode === 'today' ? 'secondary' : 'outline'} className="px-1.5 py-0 text-xs">
                 {counts.today}
               </Badge>
@@ -458,10 +513,12 @@ export default function AppointmentsPage() {
               size="sm"
               variant={filterMode === 'upcoming' ? 'default' : 'outline'}
               onClick={() => setFilterMode('upcoming')}
-              className="gap-1.5"
+              className="h-10 sm:h-9 w-full sm:w-auto justify-between sm:justify-center gap-1.5 px-3"
             >
-              <CalendarDays className="h-4 w-4" />
-              القادمة
+              <span className="inline-flex items-center gap-1.5">
+                <CalendarDays className="h-4 w-4 shrink-0" />
+                <span>القادمة</span>
+              </span>
               <Badge variant={filterMode === 'upcoming' ? 'secondary' : 'outline'} className="px-1.5 py-0 text-xs">
                 {counts.upcoming}
               </Badge>
@@ -472,9 +529,9 @@ export default function AppointmentsPage() {
               size="sm"
               variant={filterMode === 'all' ? 'default' : 'outline'}
               onClick={() => setFilterMode('all')}
-              className="gap-1.5"
+              className="h-10 sm:h-9 w-full sm:w-auto justify-between sm:justify-center gap-1.5 px-3"
             >
-              الكل
+              <span>الكل</span>
               <Badge variant={filterMode === 'all' ? 'secondary' : 'outline'} className="px-1.5 py-0 text-xs">
                 {counts.all}
               </Badge>
@@ -486,10 +543,12 @@ export default function AppointmentsPage() {
                   type="button"
                   size="sm"
                   variant={filterMode === 'date' ? 'default' : 'outline'}
-                  className="gap-1.5"
+                  className="h-10 sm:h-9 w-full sm:w-auto justify-center gap-1.5 px-3"
                 >
-                  <CalendarIcon className="h-4 w-4" />
-                  {filterMode === 'date' ? selectedDateLabel : 'اختيار تاريخ محدد'}
+                  <CalendarIcon className="h-4 w-4 shrink-0" />
+                  <span className="truncate">
+                    {filterMode === 'date' ? selectedDateLabel : 'اختيار تاريخ محدد'}
+                  </span>
                 </Button>
               </PopoverTrigger>
               <PopoverContent className="w-auto p-0" align="start">
@@ -505,35 +564,39 @@ export default function AppointmentsPage() {
             </Popover>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 pt-1 border-t">
-            <span className="text-xs font-medium text-muted-foreground ms-1">تصفية حسب الحالة:</span>
-            <Button
-              type="button"
-              size="sm"
-              variant={statusFilter === 'all' ? 'secondary' : 'ghost'}
-              onClick={() => setStatusFilter('all')}
-              className="h-7 px-2.5 text-xs gap-1.5"
-            >
-              كل الحالات
-              <Badge variant="outline" className="px-1.5 py-0 text-[11px]">
-                {modeScopedAppointments.length}
-              </Badge>
-            </Button>
-            {APPOINTMENT_STATUS_OPTIONS.map((option) => (
+          <div className="pt-3 border-t flex flex-col sm:flex-row sm:items-center gap-2">
+            <span className="text-xs font-medium text-muted-foreground shrink-0">
+              تصفية حسب الحالة:
+            </span>
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0 sm:flex-wrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               <Button
-                key={option.value}
                 type="button"
                 size="sm"
-                variant={statusFilter === option.value ? 'secondary' : 'ghost'}
-                onClick={() => setStatusFilter(option.value)}
-                className="h-7 px-2.5 text-xs gap-1.5"
+                variant={statusFilter === 'all' ? 'secondary' : 'outline'}
+                onClick={() => setStatusFilter('all')}
+                className="h-8 px-2.5 text-xs gap-1.5 shrink-0 whitespace-nowrap"
               >
-                {option.label}
+                <span>كل الحالات</span>
                 <Badge variant="outline" className="px-1.5 py-0 text-[11px]">
-                  {statusCounts[option.value]}
+                  {modeScopedAppointments.length}
                 </Badge>
               </Button>
-            ))}
+              {APPOINTMENT_STATUS_OPTIONS.map((option) => (
+                <Button
+                  key={option.value}
+                  type="button"
+                  size="sm"
+                  variant={statusFilter === option.value ? 'secondary' : 'outline'}
+                  onClick={() => setStatusFilter(option.value)}
+                  className="h-8 px-2.5 text-xs gap-1.5 shrink-0 whitespace-nowrap"
+                >
+                  <span>{option.label}</span>
+                  <Badge variant="outline" className="px-1.5 py-0 text-[11px]">
+                    {statusCounts[option.value]}
+                  </Badge>
+                </Button>
+              ))}
+            </div>
           </div>
 
           <div className="relative">
@@ -543,7 +606,7 @@ export default function AppointmentsPage() {
               placeholder="ابحث باسم المريض، نوع الجلسة، الحالة، رقم الهاتف أو الملاحظات..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full ps-10 pe-10 py-2.5 text-base"
+              className="w-full ps-10 pe-10 h-10 text-sm sm:text-base"
             />
             {searchTerm && (
               <Button
@@ -561,222 +624,223 @@ export default function AppointmentsPage() {
         </CardContent>
       </Card>
 
+      {/* Fetch Error Banner (when cached/previous data exists) */}
+      {fetchError && hasLoadedRef.current ? (
+        <div
+          role="alert"
+          className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-lg border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm"
+        >
+          <div className="flex items-center gap-2 text-destructive font-medium">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>{fetchError}</span>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={fetchData}
+            disabled={isLoading || isRefreshing}
+            className="h-9 self-start sm:self-auto shrink-0"
+          >
+            {isRefreshing ? (
+              <Loader2 className="ms-1.5 h-4 w-4 animate-spin" />
+            ) : (
+              <RefreshCw className="ms-1.5 h-4 w-4" />
+            )}
+            <span>إعادة المحاولة</span>
+          </Button>
+        </div>
+      ) : null}
+
       {/* Appointments List */}
       {isLoading ? (
         <div className="space-y-3">
           {[1, 2, 3, 4].map((i) => (
             <Card key={i} className="shadow-sm">
-              <CardContent className="p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-                <div className="space-y-2 flex-1 w-full">
-                  <Skeleton className="h-5 w-48" />
-                  <Skeleton className="h-4 w-72" />
-                  <Skeleton className="h-4 w-56" />
+              <CardContent className="p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Skeleton className="h-7 w-16 rounded-lg" />
+                    <Skeleton className="h-6 w-20 rounded-full" />
+                    <Skeleton className="h-6 w-16 rounded-full" />
+                  </div>
+                  <Skeleton className="h-6 w-16 rounded-full" />
                 </div>
-                <div className="flex gap-2">
-                  <Skeleton className="h-9 w-20" />
-                  <Skeleton className="h-9 w-20" />
+                <div className="space-y-2">
+                  <Skeleton className="h-5 w-48 max-w-full" />
+                  <Skeleton className="h-4 w-36" />
+                </div>
+                <div className="flex items-center gap-2 pt-2 border-t">
+                  <Skeleton className="h-9 flex-1 sm:w-32 sm:flex-initial" />
+                  <Skeleton className="h-9 flex-1 sm:w-28 sm:flex-initial" />
+                  <Skeleton className="h-9 w-16" />
                 </div>
               </CardContent>
             </Card>
           ))}
         </div>
-      ) : visibleAppointments.length > 0 ? (
-        <div className="space-y-3">
-          {visibleAppointments.map(({ appointment, phone, formattedDate, isToday, isTimeUpcoming, isUpcoming }) => {
-            const isUpdatingStatus = Boolean(updatingStatusIds[appointment.id]);
-            const whatsAppUrl = buildWhatsAppUrl({
-              phone: appointment.patientPhone || patientPhoneMap.get(appointment.patientId),
-              patientName: appointment.patientName,
-              appointmentDate: formattedDate,
-              appointmentTime: appointment.time.slice(0, 5),
-              sessionType: appointment.type,
-            });
-
-            return (
-              <Card
-                key={appointment.id}
-                className={`shadow-sm transition-colors hover:border-primary/40 ${
-                  isToday && isUpcoming ? 'border-primary/35 bg-card' : ''
-                }`}
-              >
-                <CardContent className="p-4 sm:p-5">
-                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                    {/* Left/Main Info */}
-                    <div className="flex flex-col sm:flex-row sm:items-start gap-4 flex-1 min-w-0">
-                      {/* Time Block */}
-                      <div className="flex sm:flex-col items-center sm:items-center justify-between sm:justify-center gap-2 rounded-lg border bg-primary/5 px-3.5 py-2.5 sm:min-w-[104px] text-center flex-shrink-0">
-                        <div className="flex items-center gap-1.5 text-lg font-bold text-primary" dir="ltr">
-                          <Clock className="h-4 w-4" />
-                          <span>{appointment.time.slice(0, 5)}</span>
-                        </div>
-                        <Badge
-                          variant={isUpcoming ? 'default' : 'secondary'}
-                          className="text-[11px] font-medium"
-                        >
-                          {isToday ? (isTimeUpcoming ? 'اليوم · قادم' : 'اليوم · منتهي') : (isTimeUpcoming ? 'قادم' : 'سابق')}
-                        </Badge>
-                      </div>
-
-                      {/* Patient & Details */}
-                      <div className="space-y-2 flex-1 min-w-0">
-                        <div className="flex flex-wrap items-center gap-2.5">
-                          <Link
-                            href={`/patients/${appointment.patientId}`}
-                            className="text-lg font-bold text-primary hover:underline inline-flex items-center gap-1.5"
-                          >
-                            {appointment.patientName}
-                          </Link>
-                          <AppointmentStatusBadge status={appointment.status} />
-                          <Badge variant="outline" className="gap-1 font-medium">
-                            <Stethoscope className="h-3.5 w-3.5 text-primary" />
-                            {appointment.type}
-                          </Badge>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-sm text-muted-foreground">
-                          <span className="inline-flex items-center gap-1.5">
-                            <Phone className="h-4 w-4 text-primary" />
-                            <span dir="ltr" className="font-medium text-foreground">{phone}</span>
-                          </span>
-                          {(filterMode === 'upcoming' || filterMode === 'all') && (
-                            <span className="inline-flex items-center gap-1.5">
-                              <CalendarIcon className="h-4 w-4 text-primary" />
-                              <span>{formattedDate}</span>
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="flex items-start gap-2 rounded-md bg-muted/50 px-3 py-2 text-sm">
-                          <StickyNote className="h-4 w-4 text-muted-foreground mt-0.5 flex-shrink-0" />
-                          <span className={appointment.notes ? 'text-foreground' : 'text-muted-foreground'}>
-                            {appointment.notes || 'لا توجد ملاحظات مسجلة'}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Quick Actions */}
-                    <div className="flex flex-wrap items-center gap-2 lg:flex-shrink-0 pt-2 lg:pt-0 border-t lg:border-t-0">
-                      <div className="flex items-center gap-1.5">
-                        <Select
-                          value={appointment.status}
-                          onValueChange={(value) => handleQuickStatusChange(appointment, value)}
-                          disabled={isUpdatingStatus}
-                        >
-                          <SelectTrigger
-                            className="h-8 w-[132px] text-xs"
-                            aria-label={`تغيير حالة موعد ${appointment.patientName}`}
-                          >
-                            {isUpdatingStatus ? (
-                              <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                جاري الحفظ...
-                              </span>
-                            ) : (
-                              <SelectValue />
-                            )}
-                          </SelectTrigger>
-                          <SelectContent>
-                            {APPOINTMENT_STATUS_OPTIONS.map((option) => (
-                              <SelectItem key={option.value} value={option.value} className="text-xs">
-                                {option.label}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      </div>
-                      {whatsAppUrl ? (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          asChild
-                          className="border-emerald-600/40 text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
-                        >
-                          <a
-                            href={whatsAppUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            aria-label={`تذكير واتساب للمريض ${appointment.patientName}`}
-                          >
-                            <MessageCircle className="ms-1.5 h-4 w-4" />
-                            تذكير واتساب
-                          </a>
-                        </Button>
-                      ) : (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled
-                          title="رقم الهاتف غير صالح أو غير متوفر لإرسال رسالة واتساب"
-                        >
-                          <MessageCircle className="ms-1.5 h-4 w-4" />
-                          تذكير واتساب
-                        </Button>
-                      )}
-                      <Button variant="secondary" size="sm" asChild>
-                        <Link href={`/patients/${appointment.patientId}`}>
-                          <FileText className="ms-1.5 h-4 w-4" />
-                          السجل
-                        </Link>
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => handleEditAppointment(appointment)}
-                      >
-                        <Edit3 className="ms-1.5 h-4 w-4" />
-                        تعديل
-                      </Button>
-                      <Button
-                        variant="destructive"
-                        size="sm"
-                        onClick={() => confirmDeleteAppointment(appointment)}
-                      >
-                        <Trash2 className="ms-1.5 h-4 w-4" />
-                        حذف
-                      </Button>
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-            );
-          })}
-        </div>
-      ) : (
-        <div className="text-center py-12 border rounded-lg shadow-sm bg-card">
-          <CalendarHeart className="mx-auto h-12 w-12 text-muted-foreground" />
-          <h3 className="mt-3 text-xl font-semibold">
-            {searchTerm || statusFilter !== 'all'
-              ? 'لا توجد مواعيد مطابقة للفلتر أو البحث'
-              : filterMode === 'today'
-                ? 'لا توجد مواعيد مجدولة لهذا اليوم'
-                : filterMode === 'upcoming'
-                  ? 'لا توجد مواعيد قادمة'
-                  : filterMode === 'date'
-                    ? `لا توجد مواعيد بتاريخ ${selectedDateLabel}`
-                    : 'لا توجد مواعيد مسجلة'}
+      ) : fetchError && !hasLoadedRef.current ? (
+        <div
+          role="alert"
+          className="text-center py-12 px-4 border border-destructive/30 rounded-lg shadow-sm bg-card space-y-3"
+        >
+          <AlertTriangle className="mx-auto h-12 w-12 text-destructive" />
+          <h3 className="text-lg sm:text-xl font-semibold text-foreground">
+            تعذر تحميل المواعيد
           </h3>
-          <p className="mt-1.5 text-sm text-muted-foreground">
-            {searchTerm || statusFilter !== 'all'
-              ? 'جرّب تغيير حالة الفلتر أو كلمات البحث أو التبديل إلى "الكل".'
+          <p className="text-sm text-muted-foreground max-w-md mx-auto">
+            {fetchError}
+          </p>
+          <div className="pt-1">
+            <Button
+              type="button"
+              onClick={fetchData}
+              disabled={isLoading || isRefreshing}
+              className="h-10"
+            >
+              {isLoading || isRefreshing ? (
+                <Loader2 className="ms-2 h-4 w-4 animate-spin" />
+              ) : (
+                <RefreshCw className="ms-2 h-4 w-4" />
+              )}
+              <span>إعادة المحاولة</span>
+            </Button>
+          </div>
+        </div>
+      ) : visibleAppointments.length > 0 ? (
+        isMultiDayMode ? (
+          <div className="space-y-6">
+            {groupedByDay.map((group) => (
+              <section key={group.date} className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2 px-1">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <CalendarDays className="h-4 w-4 text-primary shrink-0" />
+                    <h2 className="text-sm sm:text-base font-bold text-foreground truncate">
+                      {group.heading}
+                    </h2>
+                  </div>
+                  <Badge variant="secondary" className="text-xs px-2 py-0.5 shrink-0 tabular-nums">
+                    {group.items.length}{' '}
+                    {group.items.length >= 3 && group.items.length <= 10 ? 'مواعيد' : 'موعد'}
+                  </Badge>
+                </div>
+
+                <div className="space-y-3">
+                  {group.items.map(
+                    ({
+                      appointment,
+                      rawPhone,
+                      formattedDate,
+                      isToday,
+                      isTimeUpcoming,
+                      isUpcoming,
+                    }) => (
+                      <AppointmentCard
+                        key={appointment.id}
+                        appointment={appointment}
+                        rawPhone={rawPhone}
+                        formattedDate={formattedDate}
+                        isToday={isToday}
+                        isTimeUpcoming={isTimeUpcoming}
+                        isUpcoming={isUpcoming}
+                        showDate={false}
+                        isUpdatingStatus={Boolean(updatingStatusIds[appointment.id])}
+                        isDeleting={
+                          isDeletingAppointment && appointmentToDelete?.id === appointment.id
+                        }
+                        onStatusChange={handleQuickStatusChange}
+                        onEdit={handleEditAppointment}
+                        onRequestDelete={confirmDeleteAppointment}
+                      />
+                    )
+                  )}
+                </div>
+              </section>
+            ))}
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {visibleAppointments.map(
+              ({
+                appointment,
+                rawPhone,
+                formattedDate,
+                isToday,
+                isTimeUpcoming,
+                isUpcoming,
+              }) => (
+                <AppointmentCard
+                  key={appointment.id}
+                  appointment={appointment}
+                  rawPhone={rawPhone}
+                  formattedDate={formattedDate}
+                  isToday={isToday}
+                  isTimeUpcoming={isTimeUpcoming}
+                  isUpcoming={isUpcoming}
+                  showDate={false}
+                  isUpdatingStatus={Boolean(updatingStatusIds[appointment.id])}
+                  isDeleting={
+                    isDeletingAppointment && appointmentToDelete?.id === appointment.id
+                  }
+                  onStatusChange={handleQuickStatusChange}
+                  onEdit={handleEditAppointment}
+                  onRequestDelete={confirmDeleteAppointment}
+                />
+              )
+            )}
+          </div>
+        )
+      ) : (
+        <div className="text-center py-12 px-4 border rounded-lg shadow-sm bg-card">
+          {hasActiveSearchOrStatusFilter ? (
+            <SearchX className="mx-auto h-12 w-12 text-muted-foreground" />
+          ) : (
+            <CalendarHeart className="mx-auto h-12 w-12 text-muted-foreground" />
+          )}
+          <h3 className="mt-3 text-lg sm:text-xl font-semibold">
+            {searchTerm.trim()
+              ? 'لا توجد نتائج مطابقة للبحث'
+              : statusFilter !== 'all'
+                ? 'لا توجد مواعيد مطابقة للحالة المختارة'
+                : filterMode === 'today'
+                  ? 'لا توجد مواعيد مجدولة لهذا اليوم'
+                  : filterMode === 'upcoming'
+                    ? 'لا توجد مواعيد قادمة'
+                    : filterMode === 'date'
+                      ? `لا توجد مواعيد بتاريخ ${selectedDateLabel}`
+                      : 'لا توجد مواعيد مسجلة'}
+          </h3>
+          <p className="mt-1.5 text-sm text-muted-foreground max-w-md mx-auto">
+            {hasActiveSearchOrStatusFilter
+              ? 'جرّب مسح كلمات البحث أو تغيير حالة الفلتر أو البحث في جميع المواعيد.'
               : patients.length > 0
-                ? 'يمكنك إضافة موعد جديد مباشرة أو التبديل إلى المواعيد القادمة / الكل.'
+                ? 'يمكنك إضافة موعد جديد مباشرة أو التبديل إلى المواعيد القادمة أو الكل.'
                 : 'يرجى إضافة مرضى أولاً لتتمكن من حجز المواعيد.'}
           </p>
           <div className="mt-4 flex flex-wrap justify-center gap-2">
+            {searchTerm.trim() && (
+              <Button variant="outline" size="sm" onClick={() => setSearchTerm('')} className="h-9">
+                <X className="ms-1.5 h-4 w-4" />
+                مسح البحث
+              </Button>
+            )}
             {statusFilter !== 'all' && (
-              <Button variant="outline" size="sm" onClick={() => setStatusFilter('all')}>
+              <Button variant="outline" size="sm" onClick={() => setStatusFilter('all')} className="h-9">
                 عرض جميع الحالات ({modeScopedAppointments.length})
               </Button>
             )}
-            {filterMode === 'today' && counts.upcoming > 0 && !searchTerm && statusFilter === 'all' && (
-              <Button variant="outline" size="sm" onClick={() => setFilterMode('upcoming')}>
+            {hasActiveSearchOrStatusFilter && filterMode !== 'all' && (
+              <Button variant="outline" size="sm" onClick={() => setFilterMode('all')} className="h-9">
+                البحث في كل المواعيد ({counts.all})
+              </Button>
+            )}
+            {filterMode === 'today' && counts.upcoming > 0 && !hasActiveSearchOrStatusFilter && (
+              <Button variant="outline" size="sm" onClick={() => setFilterMode('upcoming')} className="h-9">
                 عرض المواعيد القادمة ({counts.upcoming})
               </Button>
             )}
             {patients.length > 0 && (
-              <Button size="sm" onClick={handleAddAppointment}>
+              <Button size="sm" onClick={handleAddAppointment} className="h-9">
                 <PlusCircle className="ms-1.5 h-4 w-4" />
                 إضافة موعد جديد
               </Button>

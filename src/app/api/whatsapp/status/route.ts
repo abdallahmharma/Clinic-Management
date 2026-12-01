@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import type { Json } from '@/lib/database.types';
+import { getSupabasePublicConfig } from '@/lib/supabase/config';
+import { getAuthenticatedServerUser } from '@/lib/supabase/server';
 import {
   DEFAULT_WHATSAPP_CONNECTION,
   getServerSupabaseClient,
@@ -34,8 +36,27 @@ const updateMessageStatusSchema = z.object({
 
 export async function GET() {
   const envReadiness = getWhatsAppEnvReadiness();
-  const client = getServerSupabaseClient();
+  const supabaseConfig = getSupabasePublicConfig();
 
+  if (!supabaseConfig) {
+    return NextResponse.json({
+      envReadiness,
+      connection: DEFAULT_WHATSAPP_CONNECTION,
+      recentMessages: [],
+      dbReady: false,
+      supabaseConfigured: false,
+    });
+  }
+
+  const { supabase: authClient, user } = await getAuthenticatedServerUser();
+  if (!user) {
+    return NextResponse.json(
+      { error: 'غير مصرح. يرجى تسجيل الدخول أولاً.' },
+      { status: 401 }
+    );
+  }
+
+  const client = authClient ?? getServerSupabaseClient();
   if (!client) {
     return NextResponse.json({
       envReadiness,
@@ -100,6 +121,22 @@ export async function PATCH(request: NextRequest) {
     return NextResponse.json({ error: 'Forbidden origin.' }, { status: 403 });
   }
 
+  const supabaseConfig = getSupabasePublicConfig();
+  if (!supabaseConfig) {
+    return NextResponse.json(
+      { error: 'قاعدة البيانات Supabase غير مهيأة بعد.' },
+      { status: 503 }
+    );
+  }
+
+  const { supabase: authClient, user } = await getAuthenticatedServerUser();
+  if (!user) {
+    return NextResponse.json(
+      { error: 'غير مصرح. يرجى تسجيل الدخول أولاً.' },
+      { status: 401 }
+    );
+  }
+
   let body: unknown;
   try {
     body = await request.json();
@@ -107,7 +144,7 @@ export async function PATCH(request: NextRequest) {
     return NextResponse.json({ error: 'صيغة JSON غير صالحة.' }, { status: 400 });
   }
 
-  const client = getServerSupabaseClient();
+  const client = authClient ?? getServerSupabaseClient();
   if (!client) {
     return NextResponse.json(
       { error: 'قاعدة البيانات Supabase غير مهيأة بعد.' },
