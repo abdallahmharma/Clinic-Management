@@ -10,6 +10,7 @@ import {
 import type { Database } from './database.types';
 import type { Patient, Appointment, AppointmentStatus } from './types';
 import { isActiveUpcomingStatus, normalizeAppointmentStatus } from './appointment-status';
+import { getUserDisplayName } from './supabase/config';
 
 // --- In-Memory / LocalStorage Mock Store (used when Supabase is not configured) ---
 const MOCK_PATIENTS_KEY = 'clinic_mock_patients_v1';
@@ -198,6 +199,16 @@ function mapPatientRowToPatient(row: any): Patient {
 
 // Helper to map Supabase appointment row to our Appointment type
 function mapAppointmentRowToAppointment(row: any): Appointment {
+  const rawStaffName =
+    row?.created_by_name ??
+    row?.staff_name ??
+    row?.doctor_name ??
+    row?.created_by;
+  const staffName =
+    typeof rawStaffName === 'string' && rawStaffName.trim()
+      ? rawStaffName.trim()
+      : undefined;
+
   return {
     id: row.id,
     patientId: row.patient_id,
@@ -206,6 +217,7 @@ function mapAppointmentRowToAppointment(row: any): Appointment {
     date: row.date,
     time: row.time,
     type: row.type || 'غير محدد',
+    staffName,
     status: normalizeAppointmentStatus(row?.status),
     notes: row.notes || undefined,
     createdAt: row.created_at,
@@ -794,12 +806,38 @@ function notifyAppointmentsUpdated(): void {
   }
 }
 
+function isMissingCreatedByNameColumnError(error: { code?: string; message?: string } | null | undefined): boolean {
+  if (!error) return false;
+  const code = error.code || '';
+  const msg = (error.message || '').toLowerCase();
+  return (
+    (code === 'PGRST204' || code === '42703' || msg.includes('schema cache') || msg.includes('does not exist')) &&
+    msg.includes('created_by_name')
+  );
+}
+
+async function resolveStaffNameForNewAppointment(explicitStaffName?: string): Promise<string | undefined> {
+  const trimmed = explicitStaffName?.trim();
+  if (trimmed) return trimmed;
+  if (!isSupabaseConfigured || !supabase) return undefined;
+
+  try {
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    return getUserDisplayName(user) || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function addAppointment(
   appointmentData: Omit<Appointment, 'id' | 'createdAt' | 'patientName' | 'patientPhone' | 'status'> & {
     status?: AppointmentStatus;
   }
 ): Promise<Appointment> {
   const normalizedStatus = normalizeAppointmentStatus(appointmentData.status);
+  const staffName = await resolveStaffNameForNewAppointment(appointmentData.staffName);
 
   if (!isSupabaseConfigured || !supabase) {
     const patients = loadMockPatients();
@@ -812,6 +850,7 @@ export async function addAppointment(
       date: appointmentData.date,
       time: appointmentData.time,
       type: appointmentData.type || 'غير محدد',
+      staffName,
       status: normalizedStatus,
       notes: appointmentData.notes || undefined,
       createdAt: new Date().toISOString(),
@@ -828,12 +867,26 @@ export async function addAppointment(
     type: appointmentData.type,
     status: normalizedStatus,
     notes: appointmentData.notes,
+    ...(staffName ? { created_by_name: staffName } : {}),
   };
-  const { data, error } = await supabase
+
+  let { data, error } = await supabase
     .from('appointments')
     .insert(appointmentToInsert)
     .select('*, patients(name, phone)') 
     .single();
+
+  if (error && 'created_by_name' in appointmentToInsert && isMissingCreatedByNameColumnError(error)) {
+    console.warn('[Clinic] Column created_by_name is not added in Supabase yet; retrying appointment insert without created_by_name.');
+    const { created_by_name: _ignored, ...fallbackInsert } = appointmentToInsert;
+    const retryRes = await supabase
+      .from('appointments')
+      .insert(fallbackInsert)
+      .select('*, patients(name, phone)')
+      .single();
+    data = retryRes.data;
+    error = retryRes.error;
+  }
 
   if (error) {
     console.error('Error adding appointment:', { message: error.message, details: error.details, hint: error.hint, code: error.code }, 'Input data:', appointmentToInsert);
@@ -881,13 +934,29 @@ export async function updateAppointment(
     appointmentToUpdate.status = normalizeAppointmentStatus(appointmentData.status);
   }
   if (appointmentData.notes !== undefined) appointmentToUpdate.notes = appointmentData.notes;
+  if (appointmentData.staffName !== undefined) {
+    appointmentToUpdate.created_by_name = appointmentData.staffName.trim() || null;
+  }
 
-  const { data, error } = await supabase
+  let { data, error } = await supabase
     .from('appointments')
     .update(appointmentToUpdate)
     .eq('id', id)
     .select('*, patients(name, phone)') 
     .single();
+
+  if (error && 'created_by_name' in appointmentToUpdate && isMissingCreatedByNameColumnError(error)) {
+    console.warn('[Clinic] Column created_by_name is not added in Supabase yet; retrying appointment update without created_by_name.');
+    const { created_by_name: _ignored, ...fallbackUpdate } = appointmentToUpdate;
+    const retryRes = await supabase
+      .from('appointments')
+      .update(fallbackUpdate)
+      .eq('id', id)
+      .select('*, patients(name, phone)')
+      .single();
+    data = retryRes.data;
+    error = retryRes.error;
+  }
 
   if (error) {
     console.error(`Error updating appointment (${id}):`, { message: error.message, details: error.details, hint: error.hint, code: error.code }, 'Update data:', appointmentToUpdate);

@@ -274,7 +274,7 @@ export default function AppointmentsPage() {
         const searchableText = [
           appointment.patientName,
           appointment.type,
-          appointment.doctorName || '',
+          appointment.staffName || '',
           getAppointmentStatusLabel(appointment.status),
           phone,
           rawPhone,
@@ -603,7 +603,7 @@ export default function AppointmentsPage() {
             <Search className="absolute right-3 top-1/2 -translate-y-1/2 h-5 w-5 text-muted-foreground" />
             <Input
               type="search"
-              placeholder="ابحث باسم المريض، نوع الجلسة، الحالة، رقم الهاتف أو الملاحظات..."
+              placeholder="ابحث باسم المريض، الموظف، نوع الجلسة، الحالة، رقم الهاتف أو الملاحظات..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               className="w-full ps-10 pe-10 h-10 text-sm sm:text-base"

@@ -15,6 +15,8 @@ import { DialogFooter, DialogHeader, DialogTitle, DialogDescription } from '@/co
 import { useToast } from '@/hooks/use-toast';
 import type { Appointment, Patient } from '@/lib/types';
 import { addAppointment, getPatientsPaginated, updateAppointment } from '@/lib/api';
+import { useAuth } from '@/components/layout/AuthProvider';
+import { getUserDisplayName } from '@/lib/supabase/config';
 import {
   APPOINTMENT_STATUS_OPTIONS,
   APPOINTMENT_STATUS_VALUES,
@@ -22,7 +24,7 @@ import {
 } from '@/lib/appointment-status';
 import { format, parse } from 'date-fns';
 import { arSA } from 'date-fns/locale';
-import { CalendarIcon, Loader2, Check, ChevronsUpDown } from 'lucide-react';
+import { CalendarIcon, Loader2, Check, ChevronsUpDown, UserCheck } from 'lucide-react';
 import { cn, doesPatientMatchSearch, formatJordanLocalPhone } from '@/lib/utils';
 import {
   Command,
@@ -75,6 +77,11 @@ interface AppointmentFormProps {
 
 export function AppointmentForm({ appointment, patients, onSuccess, setOpen, defaultPatientId, defaultDate }: AppointmentFormProps) {
   const { toast } = useToast();
+  const { user } = useAuth();
+  const currentStaffName = React.useMemo(() => getUserDisplayName(user) || '', [user]);
+  const displayedStaffName = appointment
+    ? appointment.staffName?.trim() || 'غير محدد'
+    : currentStaffName || 'سيتم تسجيله تلقائياً';
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const initialDate = React.useMemo(
     () => (appointment ? parse(appointment.date, 'yyyy-MM-dd', new Date()) : defaultDate || new Date()),
@@ -130,7 +137,10 @@ export function AppointmentForm({ appointment, patients, onSuccess, setOpen, def
         result = updatedAppointment;
         toast({ title: "نجاح", description: "تم تعديل الموعد بنجاح." });
       } else {
-        result = await addAppointment(appointmentInputData);
+        result = await addAppointment({
+          ...appointmentInputData,
+          staffName: currentStaffName || undefined,
+        });
         toast({ title: "نجاح", description: "تمت إضافة الموعد بنجاح." });
       }
       onSuccess(result);
@@ -431,6 +441,20 @@ export function AppointmentForm({ appointment, patients, onSuccess, setOpen, def
           <Label htmlFor="time">الوقت</Label>
           <Input id="time" type="time" {...register("time")} className="mt-1" dir="ltr" disabled={isSubmitting}/>
           {errors.time && <p className="text-sm text-destructive mt-1">{errors.time.message}</p>}
+        </div>
+
+        <div>
+          <Label htmlFor="staffName">الموظف</Label>
+          <div className="relative mt-1">
+            <UserCheck className="absolute right-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground pointer-events-none" />
+            <Input
+              id="staffName"
+              value={displayedStaffName}
+              readOnly
+              disabled
+              className="pe-9 bg-muted/50 text-foreground opacity-90 cursor-default"
+            />
+          </div>
         </div>
 
         <div>

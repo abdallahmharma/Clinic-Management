@@ -25,6 +25,7 @@ import {
   Stethoscope,
   Trash2,
   User,
+  UserCheck,
   X,
 } from 'lucide-react';
 import {
@@ -552,11 +553,22 @@ export default function PatientDetailPage() {
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                    <CalendarClock className="h-3.5 w-3.5" />
-                    <span>
-                      تاريخ الإنشاء:{' '}
-                      {format(new Date(appointment.createdAt), 'dd/MM/yyyy HH:mm', { locale: arSA })}
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                    <span className="inline-flex items-center gap-1.5">
+                      <UserCheck className="h-3.5 w-3.5 text-primary/80" />
+                      <span>
+                        الموظف:{' '}
+                        <strong className="text-foreground font-medium">
+                          {appointment.staffName?.trim() || 'غير محدد'}
+                        </strong>
+                      </span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <CalendarClock className="h-3.5 w-3.5" />
+                      <span>
+                        تاريخ الإنشاء:{' '}
+                        {format(new Date(appointment.createdAt), 'dd/MM/yyyy HH:mm', { locale: arSA })}
+                      </span>
                     </span>
                   </div>
                 </CardContent>

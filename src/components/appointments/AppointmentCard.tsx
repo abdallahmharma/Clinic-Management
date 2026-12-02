@@ -82,7 +82,7 @@ export function AppointmentCard({
   const effectivePhone = rawPhone || appointment.patientPhone || '';
   const displayPhone = formatJordanLocalPhone(effectivePhone);
   const telHref = buildPhoneTelHref(effectivePhone);
-  const doctorLabel = appointment.doctorName?.trim() || 'غير محدد';
+  const staffLabel = appointment.staffName?.trim() || 'غير محدد';
 
   const whatsAppUrl = React.useMemo(
     () =>
@@ -238,13 +238,13 @@ export function AppointmentCard({
           ) : null}
         </div>
 
-        {/* Doctor + Optional Date (only when not grouped by day) */}
+        {/* Staff Member + Optional Date (only when not grouped by day) */}
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs sm:text-sm text-muted-foreground min-w-0">
           <span className="inline-flex items-center gap-1.5">
             <UserCheck className="h-4 w-4 text-primary/80 shrink-0" />
             <span>
-              الطبيب:{' '}
-              <span className="font-medium text-foreground">{doctorLabel}</span>
+              الموظف:{' '}
+              <span className="font-medium text-foreground">{staffLabel}</span>
             </span>
           </span>
 

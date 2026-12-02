@@ -59,6 +59,7 @@ export interface Database {
           type: string
           status: string
           notes: string | null
+          created_by_name?: string | null
           created_at: string
         }
         Insert: {
@@ -69,6 +70,7 @@ export interface Database {
           type: string
           status?: string
           notes?: string | null
+          created_by_name?: string | null
           created_at?: string
         }
         Update: {
@@ -79,6 +81,7 @@ export interface Database {
           type?: string
           status?: string
           notes?: string | null
+          created_by_name?: string | null
           created_at?: string
         }
         Relationships: [
