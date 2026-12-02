@@ -10,6 +10,7 @@ import {
   CalendarClock,
   CalendarDays,
   CalendarHeart,
+  ChevronDown,
   Clock,
   Loader2,
   MessageSquare,
@@ -48,27 +49,27 @@ import {
   normalizeAppointmentStatus,
 } from '@/lib/appointment-status';
 import {
-  getAppointments,
-  getPatients,
+  getAppointmentsPaginated,
+  getAppointmentsSummaryCounts,
+  getPatientsPaginated,
   deleteAppointment as apiDeleteAppointment,
   updateAppointment as apiUpdateAppointment,
+  type AppointmentFilterMode,
+  type AppointmentStatusFilter,
+  type AppointmentsQuickCounts,
 } from '@/lib/api';
-import { doesPatientMatchSearch, formatJordanLocalPhone } from '@/lib/utils';
 import { useToast } from '@/hooks/use-toast';
 
-type FilterMode = 'today' | 'upcoming' | 'all' | 'date';
-type StatusFilter = 'all' | AppointmentStatus;
+const APPOINTMENTS_PAGE_SIZE = 50;
+const SEARCH_DEBOUNCE_MS = 280;
 
 interface EnrichedAppointment {
   appointment: Appointment;
   rawPhone: string;
-  phone: string;
   formattedDate: string;
   isToday: boolean;
   isTimeUpcoming: boolean;
   isUpcoming: boolean;
-  timestamp: number;
-  searchableText: string;
 }
 
 interface AppointmentDayGroup {
@@ -77,18 +78,59 @@ interface AppointmentDayGroup {
   items: EnrichedAppointment[];
 }
 
+const EMPTY_STATUS_COUNTS: Record<AppointmentStatus, number> = {
+  confirmed: 0,
+  pending: 0,
+  completed: 0,
+  cancelled: 0,
+  no_show: 0,
+};
+
+function getDateClockSnapshot() {
+  const now = new Date();
+  return {
+    todayString: format(now, 'yyyy-MM-dd'),
+    tomorrowString: format(addDays(now, 1), 'yyyy-MM-dd'),
+    yesterdayString: format(addDays(now, -1), 'yyyy-MM-dd'),
+    currentTimeString: format(now, 'HH:mm'),
+    todayHeaderLabel: format(now, 'EEEE، d MMMM yyyy', { locale: arSA }),
+  };
+}
+
 export default function AppointmentsPage() {
+  const [dateClock, setDateClock] = React.useState(getDateClockSnapshot);
+
   const [appointments, setAppointments] = React.useState<Appointment[]>([]);
   const [patients, setPatients] = React.useState<Patient[]>([]);
-  const [isLoading, setIsLoading] = React.useState(true);
+  const [totalPatientsCount, setTotalPatientsCount] = React.useState(0);
+
+  const [quickCounts, setQuickCounts] = React.useState<AppointmentsQuickCounts>({
+    today: 0,
+    upcoming: 0,
+    all: 0,
+  });
+  const [statusCounts, setStatusCounts] = React.useState<Record<AppointmentStatus, number>>(
+    EMPTY_STATUS_COUNTS
+  );
+  const [modeTotalCount, setModeTotalCount] = React.useState(0);
+  const [totalMatchedCount, setTotalMatchedCount] = React.useState(0);
+  const [currentPage, setCurrentPage] = React.useState(1);
+  const [hasMore, setHasMore] = React.useState(false);
+
+  const [isInitialLoading, setIsInitialLoading] = React.useState(true);
+  const [isFetchingList, setIsFetchingList] = React.useState(false);
+  const [isLoadingMore, setIsLoadingMore] = React.useState(false);
   const [isRefreshing, setIsRefreshing] = React.useState(false);
   const [fetchError, setFetchError] = React.useState<string | null>(null);
+  const [refreshTick, setRefreshTick] = React.useState(0);
 
-  const [filterMode, setFilterMode] = React.useState<FilterMode>('today');
-  const [statusFilter, setStatusFilter] = React.useState<StatusFilter>('all');
+  const [filterMode, setFilterMode] = React.useState<AppointmentFilterMode>('today');
+  const [statusFilter, setStatusFilter] = React.useState<AppointmentStatusFilter>('all');
   const [selectedDate, setSelectedDate] = React.useState<Date>(() => new Date());
   const [datePickerOpen, setDatePickerOpen] = React.useState(false);
+
   const [searchTerm, setSearchTerm] = React.useState('');
+  const [debouncedSearchTerm, setDebouncedSearchTerm] = React.useState('');
 
   const [isFormOpen, setIsFormOpen] = React.useState(false);
   const [isWhatsAppConnectOpen, setIsWhatsAppConnectOpen] = React.useState(false);
@@ -100,45 +142,268 @@ export default function AppointmentsPage() {
 
   const { toast } = useToast();
   const hasLoadedRef = React.useRef(false);
+  const latestRequestIdRef = React.useRef(0);
+  const debouncedSearchRef = React.useRef('');
+  const updatingStatusIdsRef = React.useRef<Record<string, boolean>>({});
+  const statusFilterRef = React.useRef<AppointmentStatusFilter>(statusFilter);
+  statusFilterRef.current = statusFilter;
 
-  const fetchData = React.useCallback(async () => {
-    setFetchError(null);
-    if (hasLoadedRef.current) {
-      setIsRefreshing(true);
-    } else {
-      setIsLoading(true);
-    }
+  const selectedDateString = React.useMemo(
+    () => format(selectedDate, 'yyyy-MM-dd'),
+    [selectedDate]
+  );
+  const selectedDateLabel = React.useMemo(
+    () => format(selectedDate, 'd MMMM yyyy', { locale: arSA }),
+    [selectedDate]
+  );
 
-    try {
-      const [appointmentsData, patientsData] = await Promise.all([
-        getAppointments(),
-        getPatients(),
-      ]);
-      setAppointments(appointmentsData);
-      setPatients(patientsData);
-      hasLoadedRef.current = true;
-    } catch (error) {
-      console.error("Fetch appointments data error:", error);
-      setFetchError("تعذر تحميل بيانات المواعيد. يرجى التحقق من الاتصال والمحاولة مرة أخرى.");
-      toast({ title: "خطأ", description: "فشل في تحميل بيانات المواعيد.", variant: "destructive" });
-    } finally {
-      setIsLoading(false);
-      setIsRefreshing(false);
-    }
-  }, [toast]);
-
+  // Debounce search query (280ms) before hitting Supabase
   React.useEffect(() => {
-    fetchData();
-  }, [fetchData]);
+    const trimmed = searchTerm.trim();
+    if (trimmed === debouncedSearchRef.current) {
+      return;
+    }
+
+    if (!trimmed) {
+      debouncedSearchRef.current = '';
+      setDebouncedSearchTerm('');
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      debouncedSearchRef.current = trimmed;
+      setDebouncedSearchTerm(trimmed);
+    }, SEARCH_DEBOUNCE_MS);
+
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
+
+  const refreshAuxiliaryData = React.useCallback(
+    async (clock = dateClock) => {
+      try {
+        const [countsRes, patientsRes] = await Promise.all([
+          getAppointmentsSummaryCounts(clock.todayString, clock.currentTimeString),
+          getPatientsPaginated({
+            page: 1,
+            pageSize: 60,
+            sortBy: 'name',
+            sortOrder: 'asc',
+            includeImages: false,
+          }),
+        ]);
+        setQuickCounts(countsRes);
+        setPatients(patientsRes.patients);
+        setTotalPatientsCount(patientsRes.totalCount);
+      } catch (error) {
+        console.warn('Could not refresh appointments quick counts/patients:', error);
+      }
+    },
+    [dateClock]
+  );
+
+  const refreshQuickCountsOnly = React.useCallback(
+    async (clock = dateClock) => {
+      try {
+        const countsRes = await getAppointmentsSummaryCounts(
+          clock.todayString,
+          clock.currentTimeString
+        );
+        setQuickCounts(countsRes);
+      } catch (error) {
+        console.warn('Could not refresh quick counts:', error);
+      }
+    },
+    [dateClock]
+  );
+
+  const loadAppointmentsPage = React.useCallback(
+    async (options: {
+      page: number;
+      append: boolean;
+      mode: AppointmentFilterMode;
+      status: AppointmentStatusFilter;
+      dateStr: string;
+      search: string;
+      clock: ReturnType<typeof getDateClockSnapshot>;
+      includeStatusCounts: boolean;
+    }) => {
+      const requestId = ++latestRequestIdRef.current;
+      setFetchError(null);
+
+      if (options.append) {
+        setIsLoadingMore(true);
+      } else if (!hasLoadedRef.current) {
+        setIsInitialLoading(true);
+      } else {
+        setIsFetchingList(true);
+      }
+
+      try {
+        const res = await getAppointmentsPaginated({
+          page: options.page,
+          pageSize: APPOINTMENTS_PAGE_SIZE,
+          filterMode: options.mode,
+          statusFilter: options.status,
+          selectedDate: options.dateStr,
+          todayString: options.clock.todayString,
+          currentTimeString: options.clock.currentTimeString,
+          searchTerm: options.search,
+          includeStatusCounts: options.includeStatusCounts,
+        });
+
+        if (requestId !== latestRequestIdRef.current) return;
+
+        setAppointments((prev) => {
+          if (!options.append) return res.appointments;
+          const existingIds = new Set(prev.map((a) => a.id));
+          const merged = [...prev];
+          for (const item of res.appointments) {
+            if (!existingIds.has(item.id)) {
+              merged.push(item);
+            }
+          }
+          return merged;
+        });
+
+        setTotalMatchedCount(res.totalCount);
+        setCurrentPage(res.page);
+        setHasMore(res.hasMore);
+
+        if (res.statusCounts) {
+          setStatusCounts(res.statusCounts);
+        }
+        if (typeof res.modeTotalCount === 'number') {
+          setModeTotalCount(res.modeTotalCount);
+        } else if (options.status === 'all') {
+          setModeTotalCount(res.totalCount);
+        }
+
+        hasLoadedRef.current = true;
+      } catch (error) {
+        if (requestId !== latestRequestIdRef.current) return;
+        console.error('Fetch appointments data error:', error);
+        setFetchError('تعذر تحميل بيانات المواعيد. يرجى التحقق من الاتصال والمحاولة مرة أخرى.');
+        toast({
+          title: 'خطأ',
+          description: 'فشل في تحميل بيانات المواعيد.',
+          variant: 'destructive',
+        });
+      } finally {
+        if (requestId === latestRequestIdRef.current) {
+          setIsInitialLoading(false);
+          setIsFetchingList(false);
+          setIsLoadingMore(false);
+          setIsRefreshing(false);
+        }
+      }
+    },
+    [toast]
+  );
+
+  // Load initial patient summaries + quick counts on mount
+  React.useEffect(() => {
+    refreshAuxiliaryData(dateClock);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Re-fetch page 1 from Supabase whenever filter mode, date, debounced search, or manual refresh changes
+  React.useEffect(() => {
+    loadAppointmentsPage({
+      page: 1,
+      append: false,
+      mode: filterMode,
+      status: statusFilterRef.current,
+      dateStr: selectedDateString,
+      search: debouncedSearchTerm,
+      clock: {
+        todayString: dateClock.todayString,
+        tomorrowString: dateClock.tomorrowString,
+        yesterdayString: dateClock.yesterdayString,
+        currentTimeString: dateClock.currentTimeString,
+        todayHeaderLabel: dateClock.todayHeaderLabel,
+      },
+      includeStatusCounts: true,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    filterMode,
+    selectedDateString,
+    debouncedSearchTerm,
+    dateClock.todayString,
+    dateClock.currentTimeString,
+    refreshTick,
+  ]);
+
+  const handleStatusFilterChange = React.useCallback(
+    (nextStatus: AppointmentStatusFilter) => {
+      if (nextStatus === statusFilter) return;
+      setStatusFilter(nextStatus);
+      loadAppointmentsPage({
+        page: 1,
+        append: false,
+        mode: filterMode,
+        status: nextStatus,
+        dateStr: selectedDateString,
+        search: debouncedSearchTerm,
+        clock: dateClock,
+        includeStatusCounts: false,
+      });
+    },
+    [
+      statusFilter,
+      filterMode,
+      selectedDateString,
+      debouncedSearchTerm,
+      dateClock,
+      loadAppointmentsPage,
+    ]
+  );
+
+  const handleLoadMore = React.useCallback(() => {
+    if (isLoadingMore || isFetchingList || !hasMore) return;
+    loadAppointmentsPage({
+      page: currentPage + 1,
+      append: true,
+      mode: filterMode,
+      status: statusFilter,
+      dateStr: selectedDateString,
+      search: debouncedSearchTerm,
+      clock: dateClock,
+      includeStatusCounts: false,
+    });
+  }, [
+    isLoadingMore,
+    isFetchingList,
+    hasMore,
+    currentPage,
+    filterMode,
+    statusFilter,
+    selectedDateString,
+    debouncedSearchTerm,
+    dateClock,
+    loadAppointmentsPage,
+  ]);
+
+  const handleRefreshAll = React.useCallback(() => {
+    const freshClock = getDateClockSnapshot();
+    setDateClock(freshClock);
+    setIsRefreshing(true);
+    refreshAuxiliaryData(freshClock);
+    setRefreshTick((prev) => prev + 1);
+  }, [refreshAuxiliaryData]);
 
   const handleAddAppointment = React.useCallback(() => {
-    if (patients.length === 0) {
-      toast({ title: "تنبيه", description: "يجب إضافة مرضى أولاً قبل إضافة موعد.", variant: "default" });
+    if (totalPatientsCount === 0 && patients.length === 0) {
+      toast({
+        title: 'تنبيه',
+        description: 'يجب إضافة مرضى أولاً قبل إضافة موعد.',
+        variant: 'default',
+      });
       return;
     }
     setEditingAppointment(null);
     setIsFormOpen(true);
-  }, [patients.length, toast]);
+  }, [totalPatientsCount, patients.length, toast]);
 
   const handleEditAppointment = React.useCallback((appointment: Appointment) => {
     setEditingAppointment(appointment);
@@ -152,34 +417,55 @@ export default function AppointmentsPage() {
 
   const handleDeleteAppointment = React.useCallback(async () => {
     if (!appointmentToDelete || isDeletingAppointment) return;
+    const deletedTarget = appointmentToDelete;
     setIsDeletingAppointment(true);
     try {
-      await apiDeleteAppointment(appointmentToDelete.id);
-      setAppointments(prev => prev.filter(a => a.id !== appointmentToDelete.id));
-      toast({ title: "نجاح", description: "تم حذف الموعد بنجاح." });
+      await apiDeleteAppointment(deletedTarget.id);
+      setAppointments((prev) => prev.filter((a) => a.id !== deletedTarget.id));
+      setTotalMatchedCount((prev) => Math.max(0, prev - 1));
+      setModeTotalCount((prev) => Math.max(0, prev - 1));
+      setStatusCounts((prev) => ({
+        ...prev,
+        [deletedTarget.status]: Math.max(0, (prev[deletedTarget.status] || 0) - 1),
+      }));
+      refreshQuickCountsOnly();
+      toast({ title: 'نجاح', description: 'تم حذف الموعد بنجاح.' });
       setIsDeleteAlertOpen(false);
       setAppointmentToDelete(null);
     } catch (error) {
-      console.error("Delete appointment error:", error);
-      toast({ title: "خطأ", description: "فشل في حذف الموعد.", variant: "destructive" });
+      console.error('Delete appointment error:', error);
+      toast({ title: 'خطأ', description: 'فشل في حذف الموعد.', variant: 'destructive' });
     } finally {
       setIsDeletingAppointment(false);
     }
-  }, [appointmentToDelete, isDeletingAppointment, toast]);
+  }, [appointmentToDelete, isDeletingAppointment, refreshQuickCountsOnly, toast]);
 
-  const handleFormSuccess = React.useCallback((savedAppointment: Appointment) => {
-    setAppointments(prev => {
-      const exists = prev.some(a => a.id === savedAppointment.id);
-      const next = exists
-        ? prev.map(a => (a.id === savedAppointment.id ? savedAppointment : a))
-        : [savedAppointment, ...prev];
-      return next.sort(
-        (a, b) => new Date(`${b.date}T${b.time}`).getTime() - new Date(`${a.date}T${a.time}`).getTime()
-      );
-    });
-    setIsFormOpen(false);
-    setEditingAppointment(null);
-  }, []);
+  const handleFormSuccess = React.useCallback(
+    (_savedAppointment: Appointment) => {
+      setIsFormOpen(false);
+      setEditingAppointment(null);
+      refreshQuickCountsOnly();
+      loadAppointmentsPage({
+        page: 1,
+        append: false,
+        mode: filterMode,
+        status: statusFilter,
+        dateStr: selectedDateString,
+        search: debouncedSearchTerm,
+        clock: dateClock,
+        includeStatusCounts: true,
+      });
+    },
+    [
+      refreshQuickCountsOnly,
+      loadAppointmentsPage,
+      filterMode,
+      statusFilter,
+      selectedDateString,
+      debouncedSearchTerm,
+      dateClock,
+    ]
+  );
 
   const handleSelectSpecificDate = React.useCallback((date: Date | undefined) => {
     if (!date) return;
@@ -191,18 +477,41 @@ export default function AppointmentsPage() {
   const handleQuickStatusChange = React.useCallback(
     async (appointment: Appointment, nextStatusValue: string) => {
       const nextStatus = normalizeAppointmentStatus(nextStatusValue);
-      if (nextStatus === appointment.status || updatingStatusIds[appointment.id]) {
+      if (nextStatus === appointment.status || updatingStatusIdsRef.current[appointment.id]) {
         return;
       }
 
+      updatingStatusIdsRef.current[appointment.id] = true;
       setUpdatingStatusIds((prev) => ({ ...prev, [appointment.id]: true }));
       try {
         const updated = await apiUpdateAppointment(appointment.id, { status: nextStatus });
         if (!updated) throw new Error('Failed to update appointment status');
 
-        setAppointments((prev) =>
-          prev.map((item) => (item.id === appointment.id ? updated : item))
-        );
+        const shouldStayVisible =
+          (statusFilterRef.current === 'all' || updated.status === statusFilterRef.current) &&
+          (filterMode !== 'upcoming' || isActiveUpcomingStatus(updated.status));
+
+        setAppointments((prev) => {
+          if (!shouldStayVisible) {
+            return prev.filter((item) => item.id !== appointment.id);
+          }
+          return prev.map((item) => (item.id === appointment.id ? updated : item));
+        });
+
+        if (!shouldStayVisible) {
+          setTotalMatchedCount((prev) => Math.max(0, prev - 1));
+        }
+        if (filterMode === 'upcoming' && !isActiveUpcomingStatus(updated.status)) {
+          setModeTotalCount((prev) => Math.max(0, prev - 1));
+        }
+
+        setStatusCounts((prev) => ({
+          ...prev,
+          [appointment.status]: Math.max(0, (prev[appointment.status] || 0) - 1),
+          [updated.status]: (prev[updated.status] || 0) + 1,
+        }));
+
+        refreshQuickCountsOnly();
         toast({
           title: 'تم تحديث الحالة',
           description: `تم تغيير حالة موعد ${appointment.patientName} إلى "${getAppointmentStatusLabel(nextStatus)}".`,
@@ -215,157 +524,53 @@ export default function AppointmentsPage() {
           variant: 'destructive',
         });
       } finally {
-        setUpdatingStatusIds((prev) => ({ ...prev, [appointment.id]: false }));
+        delete updatingStatusIdsRef.current[appointment.id];
+        setUpdatingStatusIds((prev) => {
+          const next = { ...prev };
+          delete next[appointment.id];
+          return next;
+        });
       }
     },
-    [updatingStatusIds, toast]
-  );
-
-  const patientPhoneMap = React.useMemo(() => {
-    const map = new Map<string, string>();
-    for (const p of patients) {
-      if (p.phone) map.set(p.id, p.phone);
-    }
-    return map;
-  }, [patients]);
-
-  const now = new Date();
-  const todayString = format(now, 'yyyy-MM-dd');
-  const tomorrowString = format(addDays(now, 1), 'yyyy-MM-dd');
-  const yesterdayString = format(addDays(now, -1), 'yyyy-MM-dd');
-  const currentTimeString = format(now, 'HH:mm');
-  const todayHeaderLabel = React.useMemo(
-    () => format(new Date(), 'EEEE، d MMMM yyyy', { locale: arSA }),
-    []
-  );
-
-  const selectedDateString = React.useMemo(
-    () => format(selectedDate, 'yyyy-MM-dd'),
-    [selectedDate]
-  );
-  const selectedDateLabel = React.useMemo(
-    () => format(selectedDate, 'd MMMM yyyy', { locale: arSA }),
-    [selectedDate]
+    [filterMode, refreshQuickCountsOnly, toast]
   );
 
   const enrichedAppointments = React.useMemo<EnrichedAppointment[]>(() => {
-    return appointments
-      .map((appointment) => {
-        let parsedDate: Date;
+    const formattedDateCache = new Map<string, string>();
+    const items: EnrichedAppointment[] = [];
+
+    for (const appointment of appointments) {
+      let formattedDate = formattedDateCache.get(appointment.date);
+      if (!formattedDate) {
         try {
-          parsedDate = parse(appointment.date, 'yyyy-MM-dd', new Date());
-          if (isNaN(parsedDate.getTime())) return null;
+          const parsedDate = parse(appointment.date, 'yyyy-MM-dd', new Date());
+          if (Number.isNaN(parsedDate.getTime())) continue;
+          formattedDate = format(parsedDate, 'EEEE، d MMMM yyyy', { locale: arSA });
+          formattedDateCache.set(appointment.date, formattedDate);
         } catch {
-          return null;
-        }
-
-        const timeShort = appointment.time.slice(0, 5);
-        const isToday = appointment.date === todayString;
-        const isTimeUpcoming =
-          appointment.date > todayString ||
-          (isToday && timeShort >= currentTimeString);
-        const isUpcoming = isTimeUpcoming && isActiveUpcomingStatus(appointment.status);
-
-        const rawPhone = appointment.patientPhone || patientPhoneMap.get(appointment.patientId) || '';
-        const phone = rawPhone ? formatJordanLocalPhone(rawPhone) : 'غير متوفر';
-        const formattedDate = format(parsedDate, 'EEEE، d MMMM yyyy', { locale: arSA });
-        const timestamp = new Date(`${appointment.date}T${timeShort || '00:00'}:00`).getTime();
-
-        const searchableText = [
-          appointment.patientName,
-          appointment.type,
-          appointment.staffName || '',
-          getAppointmentStatusLabel(appointment.status),
-          phone,
-          rawPhone,
-          appointment.time,
-          appointment.notes || '',
-        ]
-          .join(' ')
-          .toLowerCase();
-
-        return {
-          appointment,
-          rawPhone,
-          phone,
-          formattedDate,
-          isToday,
-          isTimeUpcoming,
-          isUpcoming,
-          timestamp: Number.isNaN(timestamp) ? 0 : timestamp,
-          searchableText,
-        };
-      })
-      .filter((item): item is EnrichedAppointment => item !== null);
-  }, [appointments, patientPhoneMap, todayString, currentTimeString]);
-
-  const counts = React.useMemo(() => {
-    let today = 0;
-    let upcoming = 0;
-    for (const item of enrichedAppointments) {
-      if (item.isToday) today += 1;
-      if (item.isUpcoming) upcoming += 1;
-    }
-    return {
-      today,
-      upcoming,
-      all: enrichedAppointments.length,
-    };
-  }, [enrichedAppointments]);
-
-  const modeScopedAppointments = React.useMemo(() => {
-    const trimmedSearch = searchTerm.trim();
-    const normalizedSearch = trimmedSearch.toLowerCase();
-
-    return enrichedAppointments.filter((item) => {
-      if (filterMode === 'today' && !item.isToday) return false;
-      if (filterMode === 'upcoming' && !item.isUpcoming) return false;
-      if (filterMode === 'date' && item.appointment.date !== selectedDateString) return false;
-
-      if (trimmedSearch) {
-        const rawPhone =
-          item.appointment.patientPhone || patientPhoneMap.get(item.appointment.patientId) || '';
-        const matchesText = item.searchableText.includes(normalizedSearch);
-        const matchesPatientPhoneOrName = doesPatientMatchSearch(
-          { name: item.appointment.patientName, phone: rawPhone },
-          trimmedSearch
-        );
-        if (!matchesText && !matchesPatientPhoneOrName) {
-          return false;
+          continue;
         }
       }
-      return true;
-    });
-  }, [enrichedAppointments, filterMode, selectedDateString, searchTerm, patientPhoneMap]);
 
-  const statusCounts = React.useMemo(() => {
-    const map: Record<AppointmentStatus, number> = {
-      confirmed: 0,
-      pending: 0,
-      completed: 0,
-      cancelled: 0,
-      no_show: 0,
-    };
-    for (const item of modeScopedAppointments) {
-      map[item.appointment.status] += 1;
-    }
-    return map;
-  }, [modeScopedAppointments]);
+      const timeShort = appointment.time.slice(0, 5);
+      const isToday = appointment.date === dateClock.todayString;
+      const isTimeUpcoming =
+        appointment.date > dateClock.todayString ||
+        (isToday && timeShort >= dateClock.currentTimeString);
+      const isUpcoming = isTimeUpcoming && isActiveUpcomingStatus(appointment.status);
 
-  const visibleAppointments = React.useMemo(() => {
-    const filtered =
-      statusFilter === 'all'
-        ? modeScopedAppointments
-        : modeScopedAppointments.filter((item) => item.appointment.status === statusFilter);
-
-    // Sort chronologically ascending for today/specific date/upcoming so doctor sees earliest first
-    if (filterMode === 'today' || filterMode === 'date' || filterMode === 'upcoming') {
-      return [...filtered].sort((a, b) => a.timestamp - b.timestamp);
+      items.push({
+        appointment,
+        rawPhone: appointment.patientPhone || '',
+        formattedDate,
+        isToday,
+        isTimeUpcoming,
+        isUpcoming,
+      });
     }
 
-    // For 'all', newest day first
-    return [...filtered].sort((a, b) => b.timestamp - a.timestamp);
-  }, [modeScopedAppointments, statusFilter, filterMode]);
+    return items;
+  }, [appointments, dateClock.todayString, dateClock.currentTimeString]);
 
   const isMultiDayMode = filterMode === 'upcoming' || filterMode === 'all';
 
@@ -373,16 +578,16 @@ export default function AppointmentsPage() {
     if (!isMultiDayMode) return [];
 
     const groupsMap = new Map<string, AppointmentDayGroup>();
-    for (const item of visibleAppointments) {
+    for (const item of enrichedAppointments) {
       const dateKey = item.appointment.date;
       let existing = groupsMap.get(dateKey);
       if (!existing) {
         let heading = item.formattedDate;
-        if (dateKey === todayString) {
+        if (dateKey === dateClock.todayString) {
           heading = `اليوم — ${item.formattedDate}`;
-        } else if (dateKey === tomorrowString) {
+        } else if (dateKey === dateClock.tomorrowString) {
           heading = `غداً — ${item.formattedDate}`;
-        } else if (dateKey === yesterdayString) {
+        } else if (dateKey === dateClock.yesterdayString) {
           heading = `أمس — ${item.formattedDate}`;
         }
 
@@ -396,27 +601,23 @@ export default function AppointmentsPage() {
       existing.items.push(item);
     }
 
-    const groups = Array.from(groupsMap.values());
-    groups.sort((a, b) =>
-      filterMode === 'upcoming' ? a.date.localeCompare(b.date) : b.date.localeCompare(a.date)
-    );
-
-    // Within each day heading, order appointments chronologically from earliest to latest
-    for (const group of groups) {
-      group.items.sort((a, b) => a.timestamp - b.timestamp);
-    }
-
-    return groups;
-  }, [isMultiDayMode, visibleAppointments, filterMode, todayString, tomorrowString, yesterdayString]);
+    return Array.from(groupsMap.values());
+  }, [
+    isMultiDayMode,
+    enrichedAppointments,
+    dateClock.todayString,
+    dateClock.tomorrowString,
+    dateClock.yesterdayString,
+  ]);
 
   const deleteConfirmDateLabel = React.useMemo(() => {
-    if (!appointmentToDelete) return "غير محدد";
+    if (!appointmentToDelete) return 'غير محدد';
     try {
       const parsed = parse(appointmentToDelete.date, 'yyyy-MM-dd', new Date());
-      if (isNaN(parsed.getTime())) return "غير محدد";
-      return format(parsed, "d MMMM yyyy", { locale: arSA });
+      if (Number.isNaN(parsed.getTime())) return 'غير محدد';
+      return format(parsed, 'd MMMM yyyy', { locale: arSA });
     } catch {
-      return "غير محدد";
+      return 'غير محدد';
     }
   }, [appointmentToDelete]);
 
@@ -434,6 +635,11 @@ export default function AppointmentsPage() {
   }, [filterMode, selectedDateLabel]);
 
   const hasActiveSearchOrStatusFilter = Boolean(searchTerm.trim()) || statusFilter !== 'all';
+  const showSkeletonList = isInitialLoading || (isFetchingList && !isRefreshing);
+  const isSearchPendingOrBusy =
+    searchTerm.trim() !== debouncedSearchTerm || (isFetchingList && Boolean(debouncedSearchTerm));
+  const remainingCount = Math.max(0, totalMatchedCount - appointments.length);
+  const canAddAppointment = totalPatientsCount > 0 || patients.length > 0;
 
   return (
     <div className="space-y-5 sm:space-y-6 min-w-0 overflow-x-hidden">
@@ -445,9 +651,10 @@ export default function AppointmentsPage() {
             <span>{activeHeading}</span>
           </h1>
           <p className="text-sm text-muted-foreground mt-1">
-            اليوم: <span className="font-medium text-foreground">{todayHeaderLabel}</span>
+            اليوم: <span className="font-medium text-foreground">{dateClock.todayHeaderLabel}</span>
             {' · '}
-            مواعيد اليوم: <span className="font-semibold text-primary">{counts.today}</span>
+            مواعيد اليوم:{' '}
+            <span className="font-semibold text-primary tabular-nums">{quickCounts.today}</span>
           </p>
         </div>
 
@@ -463,24 +670,24 @@ export default function AppointmentsPage() {
               <span>ربط واتساب</span>
             </Button>
             <Button
-              onClick={fetchData}
+              onClick={handleRefreshAll}
               variant="outline"
-              disabled={isLoading || isRefreshing}
+              disabled={isInitialLoading || isRefreshing || isFetchingList}
               className="h-10 w-full md:w-auto justify-center"
             >
-              {isLoading || isRefreshing ? (
+              {isInitialLoading || isRefreshing || isFetchingList ? (
                 <Loader2 className="ms-2 h-4 w-4 shrink-0 animate-spin" />
               ) : (
                 <RefreshCw className="ms-2 h-4 w-4 shrink-0" />
               )}
-              <span>{isRefreshing ? 'جاري التحديث...' : 'تحديث'}</span>
+              <span>{isRefreshing || isFetchingList ? 'جاري التحديث...' : 'تحديث'}</span>
             </Button>
           </div>
           <Button
             onClick={handleAddAppointment}
             size="lg"
             className="h-11 md:h-10 w-full md:w-auto justify-center font-semibold shadow-sm"
-            disabled={isLoading || patients.length === 0}
+            disabled={isInitialLoading || !canAddAppointment}
           >
             <PlusCircle className="ms-2 h-5 w-5 shrink-0" />
             <span>إضافة موعد جديد</span>
@@ -503,8 +710,11 @@ export default function AppointmentsPage() {
                 <Clock className="h-4 w-4 shrink-0" />
                 <span>اليوم</span>
               </span>
-              <Badge variant={filterMode === 'today' ? 'secondary' : 'outline'} className="px-1.5 py-0 text-xs">
-                {counts.today}
+              <Badge
+                variant={filterMode === 'today' ? 'secondary' : 'outline'}
+                className="px-1.5 py-0 text-xs tabular-nums"
+              >
+                {quickCounts.today}
               </Badge>
             </Button>
 
@@ -519,8 +729,11 @@ export default function AppointmentsPage() {
                 <CalendarDays className="h-4 w-4 shrink-0" />
                 <span>القادمة</span>
               </span>
-              <Badge variant={filterMode === 'upcoming' ? 'secondary' : 'outline'} className="px-1.5 py-0 text-xs">
-                {counts.upcoming}
+              <Badge
+                variant={filterMode === 'upcoming' ? 'secondary' : 'outline'}
+                className="px-1.5 py-0 text-xs tabular-nums"
+              >
+                {quickCounts.upcoming}
               </Badge>
             </Button>
 
@@ -532,8 +745,11 @@ export default function AppointmentsPage() {
               className="h-10 sm:h-9 w-full sm:w-auto justify-between sm:justify-center gap-1.5 px-3"
             >
               <span>الكل</span>
-              <Badge variant={filterMode === 'all' ? 'secondary' : 'outline'} className="px-1.5 py-0 text-xs">
-                {counts.all}
+              <Badge
+                variant={filterMode === 'all' ? 'secondary' : 'outline'}
+                className="px-1.5 py-0 text-xs tabular-nums"
+              >
+                {quickCounts.all}
               </Badge>
             </Button>
 
@@ -573,12 +789,12 @@ export default function AppointmentsPage() {
                 type="button"
                 size="sm"
                 variant={statusFilter === 'all' ? 'secondary' : 'outline'}
-                onClick={() => setStatusFilter('all')}
+                onClick={() => handleStatusFilterChange('all')}
                 className="h-8 px-2.5 text-xs gap-1.5 shrink-0 whitespace-nowrap"
               >
                 <span>كل الحالات</span>
-                <Badge variant="outline" className="px-1.5 py-0 text-[11px]">
-                  {modeScopedAppointments.length}
+                <Badge variant="outline" className="px-1.5 py-0 text-[11px] tabular-nums">
+                  {modeTotalCount}
                 </Badge>
               </Button>
               {APPOINTMENT_STATUS_OPTIONS.map((option) => (
@@ -587,11 +803,11 @@ export default function AppointmentsPage() {
                   type="button"
                   size="sm"
                   variant={statusFilter === option.value ? 'secondary' : 'outline'}
-                  onClick={() => setStatusFilter(option.value)}
+                  onClick={() => handleStatusFilterChange(option.value)}
                   className="h-8 px-2.5 text-xs gap-1.5 shrink-0 whitespace-nowrap"
                 >
                   <span>{option.label}</span>
-                  <Badge variant="outline" className="px-1.5 py-0 text-[11px]">
+                  <Badge variant="outline" className="px-1.5 py-0 text-[11px] tabular-nums">
                     {statusCounts[option.value]}
                   </Badge>
                 </Button>
@@ -600,7 +816,11 @@ export default function AppointmentsPage() {
           </div>
 
           <div className="relative">
-            <Search className="absolute right-3 top-1/2 -translate-y-1/2 h-5 w-5 text-muted-foreground" />
+            {isSearchPendingOrBusy ? (
+              <Loader2 className="absolute right-3 top-1/2 -translate-y-1/2 h-5 w-5 text-primary animate-spin pointer-events-none" />
+            ) : (
+              <Search className="absolute right-3 top-1/2 -translate-y-1/2 h-5 w-5 text-muted-foreground pointer-events-none" />
+            )}
             <Input
               type="search"
               placeholder="ابحث باسم المريض، الموظف، نوع الجلسة، الحالة، رقم الهاتف أو الملاحظات..."
@@ -638,11 +858,11 @@ export default function AppointmentsPage() {
             type="button"
             variant="outline"
             size="sm"
-            onClick={fetchData}
-            disabled={isLoading || isRefreshing}
+            onClick={handleRefreshAll}
+            disabled={isInitialLoading || isRefreshing || isFetchingList}
             className="h-9 self-start sm:self-auto shrink-0"
           >
-            {isRefreshing ? (
+            {isRefreshing || isFetchingList ? (
               <Loader2 className="ms-1.5 h-4 w-4 animate-spin" />
             ) : (
               <RefreshCw className="ms-1.5 h-4 w-4" />
@@ -653,8 +873,8 @@ export default function AppointmentsPage() {
       ) : null}
 
       {/* Appointments List */}
-      {isLoading ? (
-        <div className="space-y-3">
+      {showSkeletonList ? (
+        <div className="space-y-3" aria-busy="true" aria-label="جاري تحميل المواعيد">
           {[1, 2, 3, 4].map((i) => (
             <Card key={i} className="shadow-sm">
               <CardContent className="p-4 space-y-3">
@@ -664,7 +884,7 @@ export default function AppointmentsPage() {
                     <Skeleton className="h-6 w-20 rounded-full" />
                     <Skeleton className="h-6 w-16 rounded-full" />
                   </div>
-                  <Skeleton className="h-6 w-16 rounded-full" />
+                  <Skeleton className="h-8 w-8 rounded-full" />
                 </div>
                 <div className="space-y-2">
                   <Skeleton className="h-5 w-48 max-w-full" />
@@ -673,7 +893,6 @@ export default function AppointmentsPage() {
                 <div className="flex items-center gap-2 pt-2 border-t">
                   <Skeleton className="h-9 flex-1 sm:w-32 sm:flex-initial" />
                   <Skeleton className="h-9 flex-1 sm:w-28 sm:flex-initial" />
-                  <Skeleton className="h-9 w-16" />
                 </div>
               </CardContent>
             </Card>
@@ -694,11 +913,11 @@ export default function AppointmentsPage() {
           <div className="pt-1">
             <Button
               type="button"
-              onClick={fetchData}
-              disabled={isLoading || isRefreshing}
+              onClick={handleRefreshAll}
+              disabled={isInitialLoading || isRefreshing || isFetchingList}
               className="h-10"
             >
-              {isLoading || isRefreshing ? (
+              {isInitialLoading || isRefreshing || isFetchingList ? (
                 <Loader2 className="ms-2 h-4 w-4 animate-spin" />
               ) : (
                 <RefreshCw className="ms-2 h-4 w-4" />
@@ -707,89 +926,130 @@ export default function AppointmentsPage() {
             </Button>
           </div>
         </div>
-      ) : visibleAppointments.length > 0 ? (
-        isMultiDayMode ? (
-          <div className="space-y-6">
-            {groupedByDay.map((group) => (
-              <section key={group.date} className="space-y-2.5">
-                <div className="flex items-center justify-between gap-2 px-1">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <CalendarDays className="h-4 w-4 text-primary shrink-0" />
-                    <h2 className="text-sm sm:text-base font-bold text-foreground truncate">
-                      {group.heading}
-                    </h2>
-                  </div>
-                  <Badge variant="secondary" className="text-xs px-2 py-0.5 shrink-0 tabular-nums">
-                    {group.items.length}{' '}
-                    {group.items.length >= 3 && group.items.length <= 10 ? 'مواعيد' : 'موعد'}
-                  </Badge>
-                </div>
+      ) : enrichedAppointments.length > 0 ? (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs sm:text-sm text-muted-foreground">
+            <span>
+              عرض <strong className="text-foreground tabular-nums">{enrichedAppointments.length}</strong>{' '}
+              من أصل <strong className="text-foreground tabular-nums">{totalMatchedCount}</strong> موعد
+            </span>
+            {hasMore ? (
+              <span className="text-xs">
+                يتم التحميل على دفعات ({APPOINTMENTS_PAGE_SIZE} موعداً لكل دفعة) لسرعة الاستجابة
+              </span>
+            ) : null}
+          </div>
 
-                <div className="space-y-3">
-                  {group.items.map(
-                    ({
-                      appointment,
-                      rawPhone,
-                      formattedDate,
-                      isToday,
-                      isTimeUpcoming,
-                      isUpcoming,
-                    }) => (
-                      <AppointmentCard
-                        key={appointment.id}
-                        appointment={appointment}
-                        rawPhone={rawPhone}
-                        formattedDate={formattedDate}
-                        isToday={isToday}
-                        isTimeUpcoming={isTimeUpcoming}
-                        isUpcoming={isUpcoming}
-                        showDate={false}
-                        isUpdatingStatus={Boolean(updatingStatusIds[appointment.id])}
-                        isDeleting={
-                          isDeletingAppointment && appointmentToDelete?.id === appointment.id
-                        }
-                        onStatusChange={handleQuickStatusChange}
-                        onEdit={handleEditAppointment}
-                        onRequestDelete={confirmDeleteAppointment}
-                      />
-                    )
-                  )}
-                </div>
-              </section>
-            ))}
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {visibleAppointments.map(
-              ({
-                appointment,
-                rawPhone,
-                formattedDate,
-                isToday,
-                isTimeUpcoming,
-                isUpcoming,
-              }) => (
-                <AppointmentCard
-                  key={appointment.id}
-                  appointment={appointment}
-                  rawPhone={rawPhone}
-                  formattedDate={formattedDate}
-                  isToday={isToday}
-                  isTimeUpcoming={isTimeUpcoming}
-                  isUpcoming={isUpcoming}
-                  showDate={false}
-                  isUpdatingStatus={Boolean(updatingStatusIds[appointment.id])}
-                  isDeleting={
-                    isDeletingAppointment && appointmentToDelete?.id === appointment.id
-                  }
-                  onStatusChange={handleQuickStatusChange}
-                  onEdit={handleEditAppointment}
-                  onRequestDelete={confirmDeleteAppointment}
-                />
-              )
-            )}
-          </div>
-        )
+          {isMultiDayMode ? (
+            <div className="space-y-6">
+              {groupedByDay.map((group) => (
+                <section key={group.date} className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 px-1">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <CalendarDays className="h-4 w-4 text-primary shrink-0" />
+                      <h2 className="text-sm sm:text-base font-bold text-foreground truncate">
+                        {group.heading}
+                      </h2>
+                    </div>
+                    <Badge variant="secondary" className="text-xs px-2 py-0.5 shrink-0 tabular-nums">
+                      {group.items.length}{' '}
+                      {group.items.length >= 3 && group.items.length <= 10 ? 'مواعيد' : 'موعد'}
+                    </Badge>
+                  </div>
+
+                  <div className="space-y-3">
+                    {group.items.map(
+                      ({
+                        appointment,
+                        rawPhone,
+                        formattedDate,
+                        isToday,
+                        isTimeUpcoming,
+                        isUpcoming,
+                      }) => (
+                        <AppointmentCard
+                          key={appointment.id}
+                          appointment={appointment}
+                          rawPhone={rawPhone}
+                          formattedDate={formattedDate}
+                          isToday={isToday}
+                          isTimeUpcoming={isTimeUpcoming}
+                          isUpcoming={isUpcoming}
+                          showDate={false}
+                          isUpdatingStatus={Boolean(updatingStatusIds[appointment.id])}
+                          isDeleting={
+                            isDeletingAppointment && appointmentToDelete?.id === appointment.id
+                          }
+                          onStatusChange={handleQuickStatusChange}
+                          onEdit={handleEditAppointment}
+                          onRequestDelete={confirmDeleteAppointment}
+                        />
+                      )
+                    )}
+                  </div>
+                </section>
+              ))}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {enrichedAppointments.map(
+                ({
+                  appointment,
+                  rawPhone,
+                  formattedDate,
+                  isToday,
+                  isTimeUpcoming,
+                  isUpcoming,
+                }) => (
+                  <AppointmentCard
+                    key={appointment.id}
+                    appointment={appointment}
+                    rawPhone={rawPhone}
+                    formattedDate={formattedDate}
+                    isToday={isToday}
+                    isTimeUpcoming={isTimeUpcoming}
+                    isUpcoming={isUpcoming}
+                    showDate={false}
+                    isUpdatingStatus={Boolean(updatingStatusIds[appointment.id])}
+                    isDeleting={
+                      isDeletingAppointment && appointmentToDelete?.id === appointment.id
+                    }
+                    onStatusChange={handleQuickStatusChange}
+                    onEdit={handleEditAppointment}
+                    onRequestDelete={confirmDeleteAppointment}
+                  />
+                )
+              )}
+            </div>
+          )}
+
+          {hasMore && (
+            <div className="pt-2 flex flex-col items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="lg"
+                onClick={handleLoadMore}
+                disabled={isLoadingMore || isFetchingList}
+                className="h-11 sm:h-10 w-full sm:w-auto min-w-[240px] gap-2 font-medium"
+              >
+                {isLoadingMore ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>جاري تحميل المزيد...</span>
+                  </>
+                ) : (
+                  <>
+                    <ChevronDown className="h-4 w-4" />
+                    <span>
+                      عرض المزيد ({remainingCount.toLocaleString('en-US')} متبقي)
+                    </span>
+                  </>
+                )}
+              </Button>
+            </div>
+          )}
+        </div>
       ) : (
         <div className="text-center py-12 px-4 border rounded-lg shadow-sm bg-card">
           {hasActiveSearchOrStatusFilter ? (
@@ -813,7 +1073,7 @@ export default function AppointmentsPage() {
           <p className="mt-1.5 text-sm text-muted-foreground max-w-md mx-auto">
             {hasActiveSearchOrStatusFilter
               ? 'جرّب مسح كلمات البحث أو تغيير حالة الفلتر أو البحث في جميع المواعيد.'
-              : patients.length > 0
+              : canAddAppointment
                 ? 'يمكنك إضافة موعد جديد مباشرة أو التبديل إلى المواعيد القادمة أو الكل.'
                 : 'يرجى إضافة مرضى أولاً لتتمكن من حجز المواعيد.'}
           </p>
@@ -825,24 +1085,33 @@ export default function AppointmentsPage() {
               </Button>
             )}
             {statusFilter !== 'all' && (
-              <Button variant="outline" size="sm" onClick={() => setStatusFilter('all')} className="h-9">
-                عرض جميع الحالات ({modeScopedAppointments.length})
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => handleStatusFilterChange('all')}
+                className="h-9"
+              >
+                عرض جميع الحالات ({modeTotalCount})
               </Button>
             )}
             {hasActiveSearchOrStatusFilter && filterMode !== 'all' && (
               <Button variant="outline" size="sm" onClick={() => setFilterMode('all')} className="h-9">
-                البحث في كل المواعيد ({counts.all})
+                البحث في كل المواعيد ({quickCounts.all})
               </Button>
             )}
-            {filterMode === 'today' && counts.upcoming > 0 && !hasActiveSearchOrStatusFilter && (
+            {filterMode === 'today' && quickCounts.upcoming > 0 && !hasActiveSearchOrStatusFilter && (
               <Button variant="outline" size="sm" onClick={() => setFilterMode('upcoming')} className="h-9">
-                عرض المواعيد القادمة ({counts.upcoming})
+                عرض المواعيد القادمة ({quickCounts.upcoming})
               </Button>
             )}
-            {patients.length > 0 && (
+            {canAddAppointment ? (
               <Button size="sm" onClick={handleAddAppointment} className="h-9">
                 <PlusCircle className="ms-1.5 h-4 w-4" />
                 إضافة موعد جديد
+              </Button>
+            ) : (
+              <Button size="sm" asChild className="h-9">
+                <Link href="/patients">الانتقال لصفحة المرضى</Link>
               </Button>
             )}
           </div>

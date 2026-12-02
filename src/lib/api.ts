@@ -4,12 +4,21 @@ import {
   buildPatientSearchOrFilter,
   compressImageToWebP,
   doesPatientMatchSearch,
+  formatJordanLocalPhone,
   getStoragePathFromUrl,
   isDisplayableImageSrc,
+  normalizeSearchDigits,
+  sanitizeSearchTermForPostgrest,
 } from './utils';
 import type { Database } from './database.types';
 import type { Patient, Appointment, AppointmentStatus } from './types';
-import { isActiveUpcomingStatus, normalizeAppointmentStatus } from './appointment-status';
+import {
+  APPOINTMENT_STATUS_OPTIONS,
+  APPOINTMENT_STATUS_VALUES,
+  getAppointmentStatusLabel,
+  isActiveUpcomingStatus,
+  normalizeAppointmentStatus,
+} from './appointment-status';
 import { getUserDisplayName } from './supabase/config';
 
 // --- In-Memory / LocalStorage Mock Store (used when Supabase is not configured) ---
@@ -227,6 +236,24 @@ function mapAppointmentRowToAppointment(row: any): Appointment {
 
 const SUPABASE_BATCH_SIZE = 1000;
 
+const PATIENT_LIST_SELECT = 'id, name, age, phone, image_urls, created_at' as const;
+const PATIENT_SUMMARY_SELECT = 'id, name, age, phone, created_at' as const;
+
+const APPOINTMENT_SELECT_WITH_STAFF =
+  'id, patient_id, date, time, type, status, notes, created_by_name, created_at, patients(name, phone)' as const;
+const APPOINTMENT_SELECT_BASE =
+  'id, patient_id, date, time, type, status, notes, created_at, patients(name, phone)' as const;
+
+let supportsCreatedByNameColumn = true;
+
+type AppointmentSelectLiteral = typeof APPOINTMENT_SELECT_WITH_STAFF;
+
+function getActiveAppointmentSelectColumns(): AppointmentSelectLiteral {
+  return (
+    supportsCreatedByNameColumn ? APPOINTMENT_SELECT_WITH_STAFF : APPOINTMENT_SELECT_BASE
+  ) as AppointmentSelectLiteral;
+}
+
 export type PatientSortBy = 'name' | 'created_at';
 export type SortOrder = 'asc' | 'desc';
 
@@ -236,6 +263,7 @@ export interface PaginatedPatientsParams {
   searchTerm?: string;
   sortBy?: PatientSortBy;
   sortOrder?: SortOrder;
+  includeImages?: boolean;
 }
 
 export interface PaginatedPatientsResult {
@@ -310,13 +338,16 @@ export async function getPatientsPaginated(
   }
 
   const searchFilter = buildPatientSearchOrFilter(rawSearch);
+  const selectColumns = (
+    params.includeImages === false ? PATIENT_SUMMARY_SELECT : PATIENT_LIST_SELECT
+  ) as typeof PATIENT_LIST_SELECT;
   const runPageQuery = async (targetPage: number) => {
     const from = (targetPage - 1) * safePageSize;
     const to = from + safePageSize - 1;
 
     let query = supabase!
       .from('patients')
-      .select('*', { count: 'exact' })
+      .select(selectColumns, { count: 'exact' })
       .order(sortBy, { ascending })
       .order('id', { ascending });
 
@@ -391,7 +422,7 @@ export async function getAllPatientsBatched(
 
     let query = supabase
       .from('patients')
-      .select('*', batchIndex === 0 ? { count: 'exact' } : undefined)
+      .select(PATIENT_LIST_SELECT, batchIndex === 0 ? { count: 'exact' } : undefined)
       .order(sortBy, { ascending })
       .order('id', { ascending });
 
@@ -444,7 +475,7 @@ export async function getPatientById(id: string): Promise<Patient | undefined> {
 
   const { data, error } = await supabase
     .from('patients')
-    .select('*')
+    .select(PATIENT_LIST_SELECT)
     .eq('id', id)
     .single();
 
@@ -670,14 +701,29 @@ export async function getDashboardStats(referenceDate = new Date()): Promise<Das
     };
   }
 
-  const [patientsCountRes, monthlyAppointmentsRes] = await Promise.all([
-    supabase.from('patients').select('*', { count: 'exact', head: true }),
-    supabase
+  let monthlyAppointmentsRes = await supabase
+    .from('appointments')
+    .select(getActiveAppointmentSelectColumns())
+    .gte('date', monthStart)
+    .lt('date', nextMonthStart)
+    .order('time', { ascending: true });
+
+  if (
+    monthlyAppointmentsRes.error &&
+    supportsCreatedByNameColumn &&
+    isMissingCreatedByNameColumnError(monthlyAppointmentsRes.error)
+  ) {
+    supportsCreatedByNameColumn = false;
+    monthlyAppointmentsRes = await supabase
       .from('appointments')
-      .select('*, patients(name, phone)')
+      .select(APPOINTMENT_SELECT_BASE as AppointmentSelectLiteral)
       .gte('date', monthStart)
       .lt('date', nextMonthStart)
-      .order('time', { ascending: true }),
+      .order('time', { ascending: true });
+  }
+
+  const [patientsCountRes] = await Promise.all([
+    supabase.from('patients').select('id', { count: 'exact', head: true }),
   ]);
 
   if (patientsCountRes.error) {
@@ -705,6 +751,586 @@ export async function getDashboardStats(referenceDate = new Date()): Promise<Das
 }
 
 // Appointment Functions
+export type AppointmentFilterMode = 'today' | 'upcoming' | 'all' | 'date';
+export type AppointmentStatusFilter = 'all' | AppointmentStatus;
+
+export interface PaginatedAppointmentsParams {
+  page?: number;
+  pageSize?: number;
+  filterMode?: AppointmentFilterMode;
+  statusFilter?: AppointmentStatusFilter;
+  selectedDate?: string;
+  todayString?: string;
+  currentTimeString?: string;
+  searchTerm?: string;
+  includeStatusCounts?: boolean;
+}
+
+export interface PaginatedAppointmentsResult {
+  appointments: Appointment[];
+  totalCount: number;
+  page: number;
+  pageSize: number;
+  hasMore: boolean;
+  statusCounts?: Record<AppointmentStatus, number>;
+  modeTotalCount?: number;
+}
+
+export interface AppointmentsQuickCounts {
+  today: number;
+  upcoming: number;
+  all: number;
+}
+
+function getCurrentTimeHHMM(): string {
+  const now = new Date();
+  return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+}
+
+function normalizeArabicTextForStatusSearch(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي');
+}
+
+function findMatchingAppointmentStatuses(rawSearch: string): AppointmentStatus[] {
+  const normQuery = normalizeArabicTextForStatusSearch(rawSearch);
+  if (!normQuery || normQuery.length < 2) return [];
+
+  const matched: AppointmentStatus[] = [];
+  for (const option of APPOINTMENT_STATUS_OPTIONS) {
+    const normLabel = normalizeArabicTextForStatusSearch(option.label);
+    if (normLabel.includes(normQuery) || option.value.includes(normQuery)) {
+      matched.push(option.value);
+    }
+  }
+  return matched;
+}
+
+function createEmptyStatusCounts(): Record<AppointmentStatus, number> {
+  return {
+    confirmed: 0,
+    pending: 0,
+    completed: 0,
+    cancelled: 0,
+    no_show: 0,
+  };
+}
+
+function computeStatusCountsFromList(list: Appointment[]): Record<AppointmentStatus, number> {
+  const counts = createEmptyStatusCounts();
+  for (const appt of list) {
+    counts[appt.status] += 1;
+  }
+  return counts;
+}
+
+function doesAppointmentMatchSearchClient(appt: Appointment, rawSearch: string): boolean {
+  const trimmed = rawSearch.trim();
+  if (!trimmed) return true;
+  if (doesPatientMatchSearch({ name: appt.patientName, phone: appt.patientPhone }, trimmed)) {
+    return true;
+  }
+  const normalizedQuery = normalizeSearchDigits(trimmed).toLowerCase();
+  const formattedLocalPhone = appt.patientPhone ? formatJordanLocalPhone(appt.patientPhone) : '';
+  const haystack = [
+    appt.type,
+    appt.staffName || '',
+    getAppointmentStatusLabel(appt.status),
+    appt.status,
+    appt.time,
+    appt.notes || '',
+    formattedLocalPhone,
+  ]
+    .join(' ')
+    .toLowerCase();
+
+  return haystack.includes(normalizedQuery);
+}
+
+function compareAppointmentsForMode(
+  a: Appointment,
+  b: Appointment,
+  filterMode: AppointmentFilterMode
+): number {
+  const dateDiff =
+    filterMode === 'all' ? b.date.localeCompare(a.date) : a.date.localeCompare(b.date);
+  if (dateDiff !== 0) return dateDiff;
+
+  const timeDiff = a.time.localeCompare(b.time);
+  if (timeDiff !== 0) return timeDiff;
+
+  return filterMode === 'all' ? b.id.localeCompare(a.id) : a.id.localeCompare(b.id);
+}
+
+export async function getAppointmentsSummaryCounts(
+  todayString = getTodayString(),
+  currentTimeString = getCurrentTimeHHMM()
+): Promise<AppointmentsQuickCounts> {
+  if (!isSupabaseConfigured || !supabase) {
+    const allAppointments = loadMockAppointments();
+    let today = 0;
+    let upcoming = 0;
+    for (const appt of allAppointments) {
+      if (appt.date === todayString) today += 1;
+      const isTimeUpcoming =
+        appt.date > todayString ||
+        (appt.date === todayString && appt.time.slice(0, 5) >= currentTimeString);
+      if (isTimeUpcoming && isActiveUpcomingStatus(appt.status)) {
+        upcoming += 1;
+      }
+    }
+    return { today, upcoming, all: allAppointments.length };
+  }
+
+  const upcomingTimeOr = `date.gt.${todayString},and(date.eq.${todayString},time.gte.${currentTimeString})`;
+
+  const [todayRes, upcomingRes, allRes] = await Promise.all([
+    supabase
+      .from('appointments')
+      .select('id', { count: 'exact', head: true })
+      .eq('date', todayString),
+    supabase
+      .from('appointments')
+      .select('id', { count: 'exact', head: true })
+      .in('status', ['confirmed', 'pending'])
+      .or(upcomingTimeOr),
+    supabase.from('appointments').select('id', { count: 'exact', head: true }),
+  ]);
+
+  if (todayRes.error) {
+    console.error('Error counting today appointments:', todayRes.error);
+    throw todayRes.error;
+  }
+  if (upcomingRes.error) {
+    console.error('Error counting upcoming appointments:', upcomingRes.error);
+    throw upcomingRes.error;
+  }
+  if (allRes.error) {
+    console.error('Error counting all appointments:', allRes.error);
+    throw allRes.error;
+  }
+
+  return {
+    today: todayRes.count ?? 0,
+    upcoming: upcomingRes.count ?? 0,
+    all: allRes.count ?? 0,
+  };
+}
+
+const PATIENT_ID_IN_CHUNK_SIZE = 120;
+const MAX_MATCHED_PATIENTS_FOR_APPT_SEARCH = 600;
+
+async function findMatchingPatientIdsForSearch(rawSearch: string): Promise<string[]> {
+  if (!supabase) return [];
+  const patientFilter = buildPatientSearchOrFilter(rawSearch);
+  if (!patientFilter) return [];
+
+  const { data, error } = await supabase
+    .from('patients')
+    .select('id')
+    .or(patientFilter)
+    .limit(MAX_MATCHED_PATIENTS_FOR_APPT_SEARCH);
+
+  if (error) {
+    console.warn('Patient lookup during appointment search failed:', error);
+    return [];
+  }
+
+  return (data || [])
+    .map((row) => (typeof row.id === 'string' ? row.id : ''))
+    .filter(Boolean);
+}
+
+function buildAppointmentFieldSearchClauses(params: {
+  rawSearch: string;
+  includeStaffColumn: boolean;
+  matchedStatuses: AppointmentStatus[];
+  patientIdsSubset?: string[];
+}): string[] {
+  const { rawSearch, includeStaffColumn, matchedStatuses, patientIdsSubset } = params;
+  const cleanSearch = sanitizeSearchTermForPostgrest(rawSearch);
+  const normalizedDigits = normalizeSearchDigits(rawSearch).trim();
+  const clauses: string[] = [];
+
+  if (cleanSearch) {
+    clauses.push(`type.ilike.%${cleanSearch}%`);
+    clauses.push(`notes.ilike.%${cleanSearch}%`);
+    if (includeStaffColumn) {
+      clauses.push(`created_by_name.ilike.%${cleanSearch}%`);
+    }
+  }
+
+  if (/^\d{1,2}(:\d{0,2})?$/.test(normalizedDigits)) {
+    clauses.push(`time.ilike.%${normalizedDigits}%`);
+  }
+
+  if (matchedStatuses.length > 0) {
+    clauses.push(`status.in.(${matchedStatuses.join(',')})`);
+  }
+
+  if (patientIdsSubset && patientIdsSubset.length > 0) {
+    clauses.push(`patient_id.in.(${patientIdsSubset.join(',')})`);
+  }
+
+  return clauses;
+}
+
+function applyAppointmentScopeFilters(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  query: any,
+  params: {
+    filterMode: AppointmentFilterMode;
+    statusFilter: AppointmentStatusFilter;
+    selectedDate: string;
+    todayString: string;
+    currentTimeString: string;
+  }
+) {
+  const { filterMode, statusFilter, selectedDate, todayString, currentTimeString } = params;
+
+  if (filterMode === 'today') {
+    query = query.eq('date', todayString);
+  } else if (filterMode === 'date') {
+    query = query.eq('date', selectedDate);
+  } else if (filterMode === 'upcoming') {
+    query = query.or(
+      `date.gt.${todayString},and(date.eq.${todayString},time.gte.${currentTimeString})`
+    );
+    if (statusFilter === 'all') {
+      query = query.in('status', ['confirmed', 'pending']);
+    }
+  }
+
+  if (statusFilter !== 'all') {
+    query = query.eq('status', statusFilter);
+  }
+
+  return query;
+}
+
+export async function getAppointmentsPaginated(
+  params: PaginatedAppointmentsParams = {}
+): Promise<PaginatedAppointmentsResult> {
+  const safePageSize = Math.min(Math.max(1, Math.floor(params.pageSize ?? 50)), 200);
+  const requestedPage = Math.max(1, Math.floor(params.page ?? 1));
+  const filterMode: AppointmentFilterMode = params.filterMode ?? 'today';
+  const statusFilter: AppointmentStatusFilter = params.statusFilter ?? 'all';
+  const todayString = params.todayString || getTodayString();
+  const currentTimeString = params.currentTimeString || getCurrentTimeHHMM();
+  const selectedDate = params.selectedDate || todayString;
+  const rawSearch = (params.searchTerm || '').trim();
+  const includeStatusCounts = Boolean(params.includeStatusCounts && requestedPage === 1);
+
+  // Fast empty-set short-circuit: upcoming mode only contains active confirmed/pending statuses
+  if (filterMode === 'upcoming' && statusFilter !== 'all' && !isActiveUpcomingStatus(statusFilter)) {
+    const emptyCounts = createEmptyStatusCounts();
+    return {
+      appointments: [],
+      totalCount: 0,
+      page: 1,
+      pageSize: safePageSize,
+      hasMore: false,
+      ...(includeStatusCounts ? { statusCounts: emptyCounts, modeTotalCount: 0 } : {}),
+    };
+  }
+
+  if (!isSupabaseConfigured || !supabase) {
+    const modeScoped = loadMockAppointments().filter((appt) => {
+      if (filterMode === 'today' && appt.date !== todayString) return false;
+      if (filterMode === 'date' && appt.date !== selectedDate) return false;
+      if (filterMode === 'upcoming') {
+        const isTimeUpcoming =
+          appt.date > todayString ||
+          (appt.date === todayString && appt.time.slice(0, 5) >= currentTimeString);
+        if (!isTimeUpcoming || !isActiveUpcomingStatus(appt.status)) return false;
+      }
+      if (rawSearch && !doesAppointmentMatchSearchClient(appt, rawSearch)) return false;
+      return true;
+    });
+
+    const filtered =
+      statusFilter === 'all'
+        ? modeScoped
+        : modeScoped.filter((appt) => appt.status === statusFilter);
+
+    const sorted = [...filtered].sort((a, b) => compareAppointmentsForMode(a, b, filterMode));
+    const totalCount = sorted.length;
+    const from = (requestedPage - 1) * safePageSize;
+    const paged = sorted.slice(from, from + safePageSize);
+
+    return {
+      appointments: paged,
+      totalCount,
+      page: requestedPage,
+      pageSize: safePageSize,
+      hasMore: from + paged.length < totalCount,
+      ...(includeStatusCounts
+        ? {
+            statusCounts: computeStatusCountsFromList(modeScoped),
+            modeTotalCount: modeScoped.length,
+          }
+        : {}),
+    };
+  }
+
+  const matchingPatientIds = rawSearch
+    ? await findMatchingPatientIdsForSearch(rawSearch)
+    : [];
+  const matchedStatuses = rawSearch ? findMatchingAppointmentStatuses(rawSearch) : [];
+
+  const applyOrder = (
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    q: any
+  ) => {
+    if (filterMode === 'all') {
+      return q
+        .order('date', { ascending: false })
+        .order('time', { ascending: true })
+        .order('id', { ascending: false });
+    }
+    return q
+      .order('date', { ascending: true })
+      .order('time', { ascending: true })
+      .order('id', { ascending: true });
+  };
+
+  const fetchStatusCountsForScope = async (
+    searchOrClause: string | null
+  ): Promise<{ statusCounts: Record<AppointmentStatus, number>; modeTotalCount: number }> => {
+    const statusesToCount: AppointmentStatus[] =
+      filterMode === 'upcoming'
+        ? ['confirmed', 'pending']
+        : [...APPOINTMENT_STATUS_VALUES];
+
+    const results = await Promise.all(
+      statusesToCount.map(async (st) => {
+        let q = supabase!
+          .from('appointments')
+          .select('id', { count: 'exact', head: true });
+        q = applyAppointmentScopeFilters(q, {
+          filterMode,
+          statusFilter: st,
+          selectedDate,
+          todayString,
+          currentTimeString,
+        });
+        if (searchOrClause) {
+          q = q.or(searchOrClause);
+        }
+        const res = await q;
+        return { status: st, count: res.count ?? 0, error: res.error };
+      })
+    );
+
+    const counts = createEmptyStatusCounts();
+    let modeTotal = 0;
+    for (const item of results) {
+      if (!item.error) {
+        counts[item.status] = item.count;
+        modeTotal += item.count;
+      }
+    }
+    return { statusCounts: counts, modeTotalCount: modeTotal };
+  };
+
+  // Standard fast path: no search OR matchingPatientIds fits cleanly in a single PostgREST `.or()` clause
+  if (!rawSearch || matchingPatientIds.length <= PATIENT_ID_IN_CHUNK_SIZE) {
+    const buildSingleSearchClause = (includeStaff: boolean): string | null => {
+      if (!rawSearch) return null;
+      const clauses = buildAppointmentFieldSearchClauses({
+        rawSearch,
+        includeStaffColumn: includeStaff,
+        matchedStatuses,
+        patientIdsSubset: matchingPatientIds,
+      });
+      return clauses.length > 0 ? clauses.join(',') : null;
+    };
+
+    if (rawSearch && buildSingleSearchClause(supportsCreatedByNameColumn) === null) {
+      return {
+        appointments: [],
+        totalCount: 0,
+        page: 1,
+        pageSize: safePageSize,
+        hasMore: false,
+        ...(includeStatusCounts ? { statusCounts: createEmptyStatusCounts(), modeTotalCount: 0 } : {}),
+      };
+    }
+
+    const runSinglePageQuery = async (includeStaff: boolean) => {
+      const from = (requestedPage - 1) * safePageSize;
+      const to = from + safePageSize - 1;
+      const selectCols = (
+        includeStaff ? APPOINTMENT_SELECT_WITH_STAFF : APPOINTMENT_SELECT_BASE
+      ) as AppointmentSelectLiteral;
+      const searchOrClause = buildSingleSearchClause(includeStaff);
+
+      let query = supabase!.from('appointments').select(selectCols, { count: 'exact' });
+      query = applyAppointmentScopeFilters(query, {
+        filterMode,
+        statusFilter,
+        selectedDate,
+        todayString,
+        currentTimeString,
+      });
+      if (searchOrClause) {
+        query = query.or(searchOrClause);
+      }
+      query = applyOrder(query);
+      return { res: await query.range(from, to), searchOrClause };
+    };
+
+    let activeIncludeStaff = supportsCreatedByNameColumn;
+    let attempt = await runSinglePageQuery(activeIncludeStaff);
+
+    if (
+      attempt.res.error &&
+      activeIncludeStaff &&
+      isMissingCreatedByNameColumnError(attempt.res.error)
+    ) {
+      supportsCreatedByNameColumn = false;
+      activeIncludeStaff = false;
+      attempt = await runSinglePageQuery(false);
+    }
+
+    if (attempt.res.error) {
+      console.error('Error fetching paginated appointments:', {
+        message: attempt.res.error.message,
+        details: attempt.res.error.details,
+        hint: attempt.res.error.hint,
+        code: attempt.res.error.code,
+      });
+      throw attempt.res.error;
+    }
+
+    const mapped = (attempt.res.data || []).map(mapAppointmentRowToAppointment);
+    const totalCount = attempt.res.count ?? mapped.length;
+    const from = (requestedPage - 1) * safePageSize;
+    const hasMore = from + mapped.length < totalCount;
+
+    let statusCounts: Record<AppointmentStatus, number> | undefined;
+    let modeTotalCount: number | undefined;
+
+    if (includeStatusCounts) {
+      if (statusFilter === 'all' && !hasMore) {
+        statusCounts = computeStatusCountsFromList(mapped);
+        modeTotalCount = totalCount;
+      } else {
+        const countsRes = await fetchStatusCountsForScope(attempt.searchOrClause);
+        statusCounts = countsRes.statusCounts;
+        modeTotalCount = countsRes.modeTotalCount;
+      }
+    }
+
+    return {
+      appointments: mapped,
+      totalCount,
+      page: requestedPage,
+      pageSize: safePageSize,
+      hasMore,
+      ...(statusCounts ? { statusCounts, modeTotalCount } : {}),
+    };
+  }
+
+  // Broad-search fallback (e.g. searching a very common first name matching >120 patients):
+  // Split patient_id.in.(...) into safe chunks + appointment-field query, merge & paginate cleanly.
+  const executeBroadSearch = async (includeStaff: boolean): Promise<Appointment[]> => {
+    const selectCols = (
+      includeStaff ? APPOINTMENT_SELECT_WITH_STAFF : APPOINTMENT_SELECT_BASE
+    ) as AppointmentSelectLiteral;
+    const fieldClauses = buildAppointmentFieldSearchClauses({
+      rawSearch,
+      includeStaffColumn: includeStaff,
+      matchedStatuses,
+    });
+
+    const queries: Array<PromiseLike<{ data: unknown[] | null; error: { code?: string; message?: string } | null }>> = [];
+
+    if (fieldClauses.length > 0) {
+      let fieldQ = supabase!.from('appointments').select(selectCols);
+      fieldQ = applyAppointmentScopeFilters(fieldQ, {
+        filterMode,
+        statusFilter: 'all',
+        selectedDate,
+        todayString,
+        currentTimeString,
+      });
+      fieldQ = fieldQ.or(fieldClauses.join(','));
+      queries.push(applyOrder(fieldQ).limit(500));
+    }
+
+    for (let i = 0; i < matchingPatientIds.length; i += PATIENT_ID_IN_CHUNK_SIZE) {
+      const chunk = matchingPatientIds.slice(i, i + PATIENT_ID_IN_CHUNK_SIZE);
+      let chunkQ = supabase!.from('appointments').select(selectCols);
+      chunkQ = applyAppointmentScopeFilters(chunkQ, {
+        filterMode,
+        statusFilter: 'all',
+        selectedDate,
+        todayString,
+        currentTimeString,
+      });
+      chunkQ = chunkQ.in('patient_id', chunk);
+      queries.push(applyOrder(chunkQ).limit(500));
+    }
+
+    const responses = await Promise.all(queries);
+    const mergedMap = new Map<string, Appointment>();
+    for (const r of responses) {
+      if (r.error) throw r.error;
+      for (const row of r.data || []) {
+        const appt = mapAppointmentRowToAppointment(row);
+        if (!mergedMap.has(appt.id)) {
+          mergedMap.set(appt.id, appt);
+        }
+      }
+    }
+
+    return Array.from(mergedMap.values()).sort((a, b) =>
+      compareAppointmentsForMode(a, b, filterMode)
+    );
+  };
+
+  let allModeMatched: Appointment[];
+  try {
+    allModeMatched = await executeBroadSearch(supportsCreatedByNameColumn);
+  } catch (err) {
+    const typedErr = err as { code?: string; message?: string };
+    if (supportsCreatedByNameColumn && isMissingCreatedByNameColumnError(typedErr)) {
+      supportsCreatedByNameColumn = false;
+      allModeMatched = await executeBroadSearch(false);
+    } else {
+      throw err;
+    }
+  }
+
+  const filtered =
+    statusFilter === 'all'
+      ? allModeMatched
+      : allModeMatched.filter((a) => a.status === statusFilter);
+  const totalCount = filtered.length;
+  const from = (requestedPage - 1) * safePageSize;
+  const paged = filtered.slice(from, from + safePageSize);
+
+  return {
+    appointments: paged,
+    totalCount,
+    page: requestedPage,
+    pageSize: safePageSize,
+    hasMore: from + paged.length < totalCount,
+    ...(includeStatusCounts
+      ? {
+          statusCounts: computeStatusCountsFromList(allModeMatched),
+          modeTotalCount: allModeMatched.length,
+        }
+      : {}),
+  };
+}
+
 export async function getAppointments(): Promise<Appointment[]> {
   if (!isSupabaseConfigured || !supabase) {
     return [...loadMockAppointments()].sort(
@@ -720,13 +1346,26 @@ export async function getAppointments(): Promise<Appointment[]> {
     const from = batchIndex * SUPABASE_BATCH_SIZE;
     const to = from + SUPABASE_BATCH_SIZE - 1;
 
-    const { data, error, count } = await supabase
+    let res = await supabase
       .from('appointments')
-      .select('*, patients(name, phone)', batchIndex === 0 ? { count: 'exact' } : undefined)
+      .select(getActiveAppointmentSelectColumns(), batchIndex === 0 ? { count: 'exact' } : undefined)
       .order('date', { ascending: false })
       .order('time', { ascending: false })
       .order('id', { ascending: false })
       .range(from, to);
+
+    if (res.error && supportsCreatedByNameColumn && isMissingCreatedByNameColumnError(res.error)) {
+      supportsCreatedByNameColumn = false;
+      res = await supabase
+        .from('appointments')
+        .select(APPOINTMENT_SELECT_BASE as AppointmentSelectLiteral, batchIndex === 0 ? { count: 'exact' } : undefined)
+        .order('date', { ascending: false })
+        .order('time', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, to);
+    }
+
+    const { data, error, count } = res;
 
     if (error) {
       console.error('Error fetching appointments:', {
@@ -766,11 +1405,22 @@ export async function getAppointmentsByDate(date: string): Promise<Appointment[]
       .sort((a, b) => a.time.localeCompare(b.time));
   }
 
-  const { data, error } = await supabase
+  let { data, error } = await supabase
     .from('appointments')
-    .select('*, patients(name, phone)')
+    .select(getActiveAppointmentSelectColumns())
     .eq('date', date)
     .order('time', { ascending: true });
+
+  if (error && supportsCreatedByNameColumn && isMissingCreatedByNameColumnError(error)) {
+    supportsCreatedByNameColumn = false;
+    const retry = await supabase
+      .from('appointments')
+      .select(APPOINTMENT_SELECT_BASE as AppointmentSelectLiteral)
+      .eq('date', date)
+      .order('time', { ascending: true });
+    data = retry.data;
+    error = retry.error;
+  }
 
   if (error) {
     console.error(`Error fetching appointments by date (${date}):`, { message: error.message, details: error.details, hint: error.hint, code: error.code });
@@ -786,12 +1436,24 @@ export async function getAppointmentsByPatientId(patientId: string): Promise<App
       .sort((a, b) => new Date(`${b.date}T${b.time}`).getTime() - new Date(`${a.date}T${a.time}`).getTime());
   }
 
-  const { data, error } = await supabase
+  let { data, error } = await supabase
     .from('appointments')
-    .select('*, patients(name, phone)')
+    .select(getActiveAppointmentSelectColumns())
     .eq('patient_id', patientId)
     .order('date', { ascending: false })
     .order('time', { ascending: false });
+
+  if (error && supportsCreatedByNameColumn && isMissingCreatedByNameColumnError(error)) {
+    supportsCreatedByNameColumn = false;
+    const retry = await supabase
+      .from('appointments')
+      .select(APPOINTMENT_SELECT_BASE as AppointmentSelectLiteral)
+      .eq('patient_id', patientId)
+      .order('date', { ascending: false })
+      .order('time', { ascending: false });
+    data = retry.data;
+    error = retry.error;
+  }
 
   if (error) {
     console.error(`Error fetching appointments for patient (${patientId}):`, { message: error.message, details: error.details, hint: error.hint, code: error.code });
@@ -873,16 +1535,17 @@ export async function addAppointment(
   let { data, error } = await supabase
     .from('appointments')
     .insert(appointmentToInsert)
-    .select('*, patients(name, phone)') 
+    .select(getActiveAppointmentSelectColumns())
     .single();
 
   if (error && 'created_by_name' in appointmentToInsert && isMissingCreatedByNameColumnError(error)) {
+    supportsCreatedByNameColumn = false;
     console.warn('[Clinic] Column created_by_name is not added in Supabase yet; retrying appointment insert without created_by_name.');
     const { created_by_name: _ignored, ...fallbackInsert } = appointmentToInsert;
     const retryRes = await supabase
       .from('appointments')
       .insert(fallbackInsert)
-      .select('*, patients(name, phone)')
+      .select(APPOINTMENT_SELECT_BASE as AppointmentSelectLiteral)
       .single();
     data = retryRes.data;
     error = retryRes.error;
@@ -942,17 +1605,18 @@ export async function updateAppointment(
     .from('appointments')
     .update(appointmentToUpdate)
     .eq('id', id)
-    .select('*, patients(name, phone)') 
+    .select(getActiveAppointmentSelectColumns())
     .single();
 
   if (error && 'created_by_name' in appointmentToUpdate && isMissingCreatedByNameColumnError(error)) {
+    supportsCreatedByNameColumn = false;
     console.warn('[Clinic] Column created_by_name is not added in Supabase yet; retrying appointment update without created_by_name.');
     const { created_by_name: _ignored, ...fallbackUpdate } = appointmentToUpdate;
     const retryRes = await supabase
       .from('appointments')
       .update(fallbackUpdate)
       .eq('id', id)
-      .select('*, patients(name, phone)')
+      .select(APPOINTMENT_SELECT_BASE as AppointmentSelectLiteral)
       .single();
     data = retryRes.data;
     error = retryRes.error;

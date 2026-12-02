@@ -59,7 +59,7 @@ export interface AppointmentCardProps {
   onRequestDelete: (appointment: Appointment) => void;
 }
 
-export function AppointmentCard({
+export const AppointmentCard = React.memo(function AppointmentCard({
   appointment,
   rawPhone = '',
   formattedDate,
@@ -361,4 +361,4 @@ export function AppointmentCard({
       </CardContent>
     </Card>
   );
-}
+});

@@ -160,7 +160,7 @@ export function AppointmentForm({ appointment, patients, onSuccess, setOpen, def
     }
 
     const trimmed = patientSearchQuery.trim();
-    if (trimmed.length < 2) {
+    if (trimmed.length < 1) {
       setRemoteSearchedPatients([]);
       setIsSearchingPatients(false);
       return;
@@ -176,6 +176,7 @@ export function AppointmentForm({ appointment, patients, onSuccess, setOpen, def
           searchTerm: trimmed,
           sortBy: 'name',
           sortOrder: 'asc',
+          includeImages: false,
         });
         if (!cancelled) {
           setRemoteSearchedPatients(res.patients);
@@ -217,8 +218,17 @@ export function AppointmentForm({ appointment, patients, onSuccess, setOpen, def
     for (const p of patients) addPatientToMap(p);
     for (const p of remoteSearchedPatients) addPatientToMap(p);
 
+    if (appointment?.patientId && !mergedMap.has(appointment.patientId)) {
+      mergedMap.set(appointment.patientId, {
+        value: appointment.patientId,
+        label: appointment.patientName || 'مريض محدد',
+        phone: appointment.patientPhone || '',
+        localPhone: formatJordanLocalPhone(appointment.patientPhone),
+      });
+    }
+
     return Array.from(mergedMap.values());
-  }, [patients, remoteSearchedPatients]);
+  }, [patients, remoteSearchedPatients, appointment]);
 
   const patientMap = React.useMemo(() => {
     const map = new Map<string, { value: string; label: string; phone: string; localPhone: string }>();
