@@ -41,7 +41,11 @@ export function UpcomingAppointmentsBanner() {
     pendingNotifications,
     notificationStatus,
     isRequestingNotificationPermission,
-    requestNotificationPermission,
+    isSubscribingPush,
+    isDevicePushSubscribed,
+    isPushServerConfigured,
+    isPushDbReady,
+    enableMobilePushNotifications,
     dismissAppointment,
     dismissAllPending,
   } = useUpcomingAppointments();
@@ -53,6 +57,14 @@ export function UpcomingAppointmentsBanner() {
   if (pendingNotifications.length === 0) {
     return null;
   }
+
+  const isEnablingPush = isRequestingNotificationPermission || isSubscribingPush;
+  const needsPushSync =
+    notificationStatus === 'default' ||
+    (notificationStatus === 'granted' &&
+      !isDevicePushSubscribed &&
+      isPushServerConfigured &&
+      isPushDbReady);
 
   return (
     <section
@@ -112,24 +124,26 @@ export function UpcomingAppointmentsBanner() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {notificationStatus === 'default' && (
+            {needsPushSync && (
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() => void requestNotificationPermission()}
-                disabled={isRequestingNotificationPermission}
+                onClick={() => void enableMobilePushNotifications()}
+                disabled={isEnablingPush}
                 className="h-8 text-xs border-amber-400 bg-background/90 text-amber-950 hover:bg-amber-100 dark:border-amber-600 dark:text-amber-100 dark:hover:bg-amber-900/60"
               >
-                {isRequestingNotificationPermission ? (
+                {isEnablingPush ? (
                   <Loader2 className="ms-1.5 h-3.5 w-3.5 animate-spin" />
                 ) : (
                   <BellRing className="ms-1.5 h-3.5 w-3.5" />
                 )}
                 <span>
-                  {isRequestingNotificationPermission
+                  {isEnablingPush
                     ? 'جاري التفعيل...'
-                    : 'تفعيل إشعارات الجهاز'}
+                    : notificationStatus === 'granted'
+                      ? 'ربط إشعارات الهاتف'
+                      : 'تفعيل إشعارات الجهاز'}
                 </span>
               </Button>
             )}

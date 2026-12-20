@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { getAuthenticatedServerUser } from '@/lib/supabase/server';
+import { requireAdminApi } from '@/lib/supabase/server';
 import { getSupabasePublicConfig } from '@/lib/supabase/config';
 import { isSameOriginRequest, sendWhatsAppCloudMessage } from '@/lib/whatsapp-server';
 
@@ -16,17 +16,18 @@ export async function POST(request: NextRequest) {
   }
 
   const supabaseConfig = getSupabasePublicConfig();
-  let authClient: Awaited<ReturnType<typeof getAuthenticatedServerUser>>['supabase'] = null;
+  let authClient: Awaited<ReturnType<typeof requireAdminApi>> extends infer R
+    ? R extends { ok: true; supabase: infer S }
+      ? S | null
+      : null
+    : null = null;
 
   if (supabaseConfig) {
-    const authResult = await getAuthenticatedServerUser();
-    if (!authResult.user) {
-      return NextResponse.json(
-        { error: 'غير مصرح. يرجى تسجيل الدخول أولاً.' },
-        { status: 401 }
-      );
+    const adminCheck = await requireAdminApi();
+    if (!adminCheck.ok) {
+      return adminCheck.response;
     }
-    authClient = authResult.supabase;
+    authClient = adminCheck.supabase;
   }
 
   let body: unknown;

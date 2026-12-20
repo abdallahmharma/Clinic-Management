@@ -8,6 +8,7 @@ import {
   CalendarDays,
   Stethoscope,
   MessageSquare,
+  ShieldCheck,
   LogOut,
   Loader2,
   User,
@@ -19,19 +20,25 @@ import { useAuth } from './AuthProvider';
 import { isSupabaseConfigured } from '@/lib/supabaseClient';
 import { getUserDisplayName } from '@/lib/supabase/config';
 
-const navItems = [
+const baseNavItems = [
   { href: '/', label: 'لوحة التحكم', icon: Home },
   { href: '/patients', label: 'المرضى', icon: Users },
   { href: '/appointments', label: 'المواعيد', icon: CalendarDays },
+];
+
+const adminNavItems = [
   { href: '/whatsapp', label: 'ربط واتساب', icon: MessageSquare },
+  { href: '/admin', label: 'لوحة الإدارة', icon: ShieldCheck },
 ];
 
 export function Navbar() {
   const pathname = usePathname();
-  const { user, isSigningOut, signOut } = useAuth();
+  const { user, profile, isAdmin, isRoleLoading, isSigningOut, signOut } = useAuth();
   const isLoginRoute = pathname === '/login';
   const showAuthenticatedNav = !isLoginRoute && (!isSupabaseConfigured || Boolean(user));
-  const displayUserName = getUserDisplayName(user);
+  const showAdminLinks = isSupabaseConfigured && Boolean(user) && !isRoleLoading && isAdmin;
+  const navItems = showAdminLinks ? [...baseNavItems, ...adminNavItems] : baseNavItems;
+  const displayUserName = profile?.fullName || getUserDisplayName(user);
 
   return (
     <header className="sticky top-0 z-50 w-full border-b border-border/40 bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60 shadow-sm print:hidden">
@@ -53,7 +60,9 @@ export function Navbar() {
                 asChild
                 className={cn(
                   'text-sm font-medium transition-colors hover:text-primary',
-                  pathname === item.href ? 'text-primary bg-primary/10' : 'text-muted-foreground'
+                  pathname === item.href || (item.href !== '/' && pathname.startsWith(`${item.href}/`))
+                    ? 'text-primary bg-primary/10'
+                    : 'text-muted-foreground'
                 )}
               >
                 <Link href={item.href} className="flex items-center gap-2 p-2">

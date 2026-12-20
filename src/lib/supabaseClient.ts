@@ -1,6 +1,7 @@
 import { createBrowserClient } from '@supabase/ssr';
 import type { Database } from './database.types';
 import { getSupabasePublicConfig } from './supabase/config';
+import { getSupabaseAuthCookieOptions } from './supabase/auth-errors';
 
 const config = getSupabasePublicConfig();
 
@@ -9,11 +10,7 @@ function createTypedSupabaseClient() {
     typeof window !== 'undefined' && window.location?.protocol === 'https:';
 
   return createBrowserClient<Database>(config!.url, config!.anonKey, {
-    cookieOptions: {
-      path: '/',
-      sameSite: isHttps ? 'none' : 'lax',
-      secure: isHttps,
-    },
+    cookieOptions: getSupabaseAuthCookieOptions(isHttps),
   });
 }
 

@@ -13,7 +13,6 @@ import {
   Trash2,
   FileText,
   MessageCircle,
-  Printer,
   X,
   ChevronRight,
   ChevronLeft,
@@ -75,15 +74,6 @@ import { arSA } from 'date-fns/locale';
 import { PatientImageManagerDialog } from '@/components/patients/PatientImageManagerDialog';
 import { AppointmentForm } from '@/components/appointments/AppointmentForm';
 import { useSignedPatientImages } from '@/hooks/use-signed-patient-images';
-import {
-  PatientsPrintExportDialog,
-  type PatientExportScope,
-} from '@/components/patients/PatientsPrintExportDialog';
-import {
-  DEFAULT_PATIENT_EXPORT_COLUMNS,
-  PatientsPrintView,
-  type PatientExportColumnKey,
-} from '@/components/patients/PatientsPrintView';
 
 const PAGE_SIZE_OPTIONS = [20, 50, 100] as const;
 
@@ -149,16 +139,6 @@ export default function PatientsPage() {
   const [isAppointmentFormOpen, setIsAppointmentFormOpen] = React.useState(false);
   const [appointmentDefaultPatient, setAppointmentDefaultPatient] =
     React.useState<Patient | null>(null);
-
-  const [isPrintDialogOpen, setIsPrintDialogOpen] = React.useState(false);
-  const [selectedExportColumns, setSelectedExportColumns] = React.useState<
-    PatientExportColumnKey[]
-  >(DEFAULT_PATIENT_EXPORT_COLUMNS);
-  const [exportScope, setExportScope] = React.useState<PatientExportScope>('all');
-  const [printPayload, setPrintPayload] = React.useState<{
-    patients: Patient[];
-    scopeLabel?: string;
-  } | null>(null);
 
   const [copiedPatientId, setCopiedPatientId] = React.useState<string | null>(null);
 
@@ -252,15 +232,6 @@ export default function PatientsPage() {
   React.useEffect(() => {
     fetchPatientsPage(currentPage, pageSize, debouncedSearchTerm, sortBy, sortOrder);
   }, [fetchPatientsPage, currentPage, pageSize, debouncedSearchTerm, sortBy, sortOrder]);
-
-  // Clear temporary full-print override after browser print finishes
-  React.useEffect(() => {
-    const handleAfterPrint = () => {
-      setPrintPayload(null);
-    };
-    window.addEventListener('afterprint', handleAfterPrint);
-    return () => window.removeEventListener('afterprint', handleAfterPrint);
-  }, []);
 
   const handleAddPatient = React.useCallback(() => {
     setIsFormOpen(true);
@@ -390,10 +361,6 @@ export default function PatientsPage() {
     [sortBy, sortOrder]
   );
 
-  const handlePrintReady = React.useCallback((patientsToPrint: Patient[], scopeLabel?: string) => {
-    setPrintPayload({ patients: patientsToPrint, scopeLabel });
-  }, []);
-
   const handleCopyPhone = React.useCallback(
     async (e: React.MouseEvent, patientId: string, phoneText: string) => {
       e.preventDefault();
@@ -464,16 +431,8 @@ export default function PatientsPage() {
     ];
   }, [appointmentDefaultPatient, patients]);
 
-  const effectivePrintPatients = printPayload ? printPayload.patients : patients;
-  const effectivePrintScopeLabel = printPayload
-    ? printPayload.scopeLabel
-    : totalPages > 1
-      ? `الصفحة ${safeCurrentPage} من ${totalPages}`
-      : undefined;
-
   return (
-    <>
-      <div className="space-y-6 print:hidden no-print">
+    <div className="space-y-6">
         {/* Unified Header + Compact Search + Action Buttons */}
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -529,18 +488,6 @@ export default function PatientsPage() {
                   <RefreshCw className="ms-1.5 h-4 w-4" />
                 )}
                 {isRefreshing ? 'جاري التحديث...' : 'تحديث'}
-              </Button>
-
-              <Button
-                type="button"
-                onClick={() => setIsPrintDialogOpen(true)}
-                variant="outline"
-                size="sm"
-                disabled={isLoading || totalCount === 0}
-                className="h-9 flex-1 sm:flex-initial"
-              >
-                <Printer className="ms-1.5 h-4 w-4" />
-                طباعة الجدول
               </Button>
 
               <Button
@@ -1222,24 +1169,6 @@ export default function PatientsPage() {
           />
         )}
 
-        {/* Print & Export Options Modal */}
-        <PatientsPrintExportDialog
-          open={isPrintDialogOpen}
-          onOpenChange={setIsPrintDialogOpen}
-          totalFilteredCount={totalCount}
-          currentPagePatients={patients}
-          currentPage={safeCurrentPage}
-          totalPages={totalPages}
-          exportScope={exportScope}
-          onExportScopeChange={setExportScope}
-          selectedColumns={selectedExportColumns}
-          onSelectedColumnsChange={setSelectedExportColumns}
-          onPrintReady={handlePrintReady}
-          searchTerm={debouncedSearchTerm}
-          sortBy={sortBy}
-          sortOrder={sortOrder}
-        />
-
         {/* Delete Patient Confirmation */}
         <AlertDialog
           open={isDeleteAlertOpen}
@@ -1282,15 +1211,6 @@ export default function PatientsPage() {
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
-      </div>
-
-      {/* Print-Only RTL Table */}
-      <PatientsPrintView
-        patients={effectivePrintPatients}
-        selectedColumns={selectedExportColumns}
-        searchTerm={debouncedSearchTerm}
-        scopeLabel={effectivePrintScopeLabel}
-      />
-    </>
+    </div>
   );
 }

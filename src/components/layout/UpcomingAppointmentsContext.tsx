@@ -7,6 +7,13 @@ import type { Appointment } from '@/lib/types';
 import { getAppointmentsByDate } from '@/lib/api';
 import { isSupabaseConfigured } from '@/lib/supabaseClient';
 import { isActiveUpcomingStatus } from '@/lib/appointment-status';
+import {
+  detectDeviceLabel,
+  ensureBrowserPushSubscription,
+  getActiveBrowserPushSubscription,
+  isWebPushApiSupportedInBrowser,
+  registerClinicServiceWorker,
+} from '@/lib/push-client';
 import { useAuth } from './AuthProvider';
 
 export const APPOINTMENTS_UPDATED_EVENT = 'clinic:appointments-updated';
@@ -27,13 +34,41 @@ export interface UpcomingHourAppointment {
   isDismissed: boolean;
 }
 
+export interface PushActionResult {
+  ok: boolean;
+  message: string;
+}
+
+interface PushServerStatusPayload {
+  supabaseConfigured?: boolean;
+  isPushConfigured?: boolean;
+  publicKey?: string | null;
+  hasCronSecret?: boolean;
+  hasServiceRoleKey?: boolean;
+  dbReady?: boolean;
+  isCurrentEndpointSubscribed?: boolean;
+  activeSubscriptionsCount?: number;
+}
+
 interface UpcomingAppointmentsContextValue {
   upcomingWithinHour: UpcomingHourAppointment[];
   pendingNotifications: UpcomingHourAppointment[];
   isLoading: boolean;
   notificationStatus: DeviceNotificationStatus;
   isRequestingNotificationPermission: boolean;
+  isSubscribingPush: boolean;
+  isSendingTestPush: boolean;
+  isDevicePushSubscribed: boolean;
+  isPushServerConfigured: boolean;
+  isPushDbReady: boolean;
+  activeDevicesCount: number;
+  hasCronSecretConfigured: boolean;
+  hasServiceRoleConfigured: boolean;
+  pushStatusMessage: string | null;
   requestNotificationPermission: () => Promise<DeviceNotificationStatus>;
+  enableMobilePushNotifications: () => Promise<PushActionResult>;
+  sendTestPushNotification: () => Promise<PushActionResult>;
+  refreshPushStatus: () => Promise<void>;
   dismissAppointment: (appointmentId: string) => void;
   restoreAppointment: (appointmentId: string) => void;
   dismissAllPending: () => void;
@@ -125,6 +160,7 @@ async function showBrowserNotification(params: {
   title: string;
   body: string;
   tag: string;
+  url?: string;
   onClick?: () => void;
 }): Promise<boolean> {
   if (typeof window === 'undefined' || !('Notification' in window)) {
@@ -136,9 +172,14 @@ async function showBrowserNotification(params: {
 
   const options: NotificationOptions = {
     body: params.body,
+    icon: '/pwa-192x192.png',
+    badge: '/pwa-192x192.png',
     dir: 'rtl',
     lang: 'ar',
     tag: params.tag,
+    data: {
+      url: params.url || '/appointments',
+    },
   };
 
   try {
@@ -243,6 +284,21 @@ export function UpcomingAppointmentsProvider({
   const [isRequestingNotificationPermission, setIsRequestingNotificationPermission] =
     React.useState(false);
 
+  const [isSubscribingPush, setIsSubscribingPush] = React.useState(false);
+  const [isSendingTestPush, setIsSendingTestPush] = React.useState(false);
+  const [isDevicePushSubscribed, setIsDevicePushSubscribed] = React.useState(false);
+  const [isPushServerConfigured, setIsPushServerConfigured] = React.useState(
+    Boolean(process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY)
+  );
+  const [isPushDbReady, setIsPushDbReady] = React.useState(true);
+  const [activeDevicesCount, setActiveDevicesCount] = React.useState(0);
+  const [hasCronSecretConfigured, setHasCronSecretConfigured] = React.useState(false);
+  const [hasServiceRoleConfigured, setHasServiceRoleConfigured] = React.useState(false);
+  const [vapidPublicKey, setVapidPublicKey] = React.useState<string | null>(
+    process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY || null
+  );
+  const [pushStatusMessage, setPushStatusMessage] = React.useState<string | null>(null);
+
   const todayString = format(now, 'yyyy-MM-dd');
   const activeDateRef = React.useRef<string>(todayString);
   const notifiedKeysRef = React.useRef<Set<string>>(new Set());
@@ -255,6 +311,14 @@ export function UpcomingAppointmentsProvider({
     notifiedKeysRef.current = storedNotified;
     setNotifiedKeys(storedNotified);
   }, [todayString]);
+
+  // Register Service Worker early on authenticated browser sessions so PWA & Push stay ready
+  React.useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if ('serviceWorker' in navigator) {
+      void registerClinicServiceWorker();
+    }
+  }, []);
 
   // Detect browser/device Web Notification support & listen for permission changes
   React.useEffect(() => {
@@ -288,6 +352,55 @@ export function UpcomingAppointmentsProvider({
       document.removeEventListener('visibilitychange', syncPermissionStatus);
     };
   }, []);
+
+  const refreshPushStatus = React.useCallback(async () => {
+    if (!canPollAppointments) {
+      setIsDevicePushSubscribed(false);
+      return;
+    }
+
+    try {
+      const existingSub = await getActiveBrowserPushSubscription();
+      const queryUrl = existingSub?.endpoint
+        ? `/api/push/subscribe?endpoint=${encodeURIComponent(existingSub.endpoint)}`
+        : '/api/push/subscribe';
+
+      const response = await fetch(queryUrl, {
+        method: 'GET',
+        cache: 'no-store',
+      });
+      if (!response.ok) return;
+
+      const data = (await response.json()) as PushServerStatusPayload;
+      setIsPushServerConfigured(Boolean(data.isPushConfigured));
+      if (data.publicKey) {
+        setVapidPublicKey(data.publicKey);
+      }
+      setIsPushDbReady(Boolean(data.dbReady));
+      setActiveDevicesCount(data.activeSubscriptionsCount ?? 0);
+      setHasCronSecretConfigured(Boolean(data.hasCronSecret));
+      setHasServiceRoleConfigured(Boolean(data.hasServiceRoleKey));
+      setIsDevicePushSubscribed(
+        Boolean(existingSub && data.isCurrentEndpointSubscribed)
+      );
+
+      if (!data.isPushConfigured) {
+        setPushStatusMessage('مفاتيح VAPID غير مضبوطة في متغيرات البيئة بعد.');
+      } else if (!data.dbReady) {
+        setPushStatusMessage('يرجى تنفيذ ملف supabase/setup_web_push.sql في Supabase.');
+      } else {
+        setPushStatusMessage(null);
+      }
+    } catch (error) {
+      console.warn('Could not fetch Web Push server status:', error);
+    }
+  }, [canPollAppointments]);
+
+  React.useEffect(() => {
+    if (canPollAppointments) {
+      void refreshPushStatus();
+    }
+  }, [canPollAppointments, refreshPushStatus]);
 
   const fetchTodayAppointments = React.useCallback(async () => {
     if (!canPollAppointments) {
@@ -396,6 +509,192 @@ export function UpcomingAppointmentsProvider({
       }
     }, []);
 
+  const syncSubscriptionToServer = React.useCallback(
+    async (resolvedPublicKey: string): Promise<PushActionResult> => {
+      const subscription = await ensureBrowserPushSubscription(resolvedPublicKey);
+      const subJson = subscription.toJSON();
+      const endpoint = subJson.endpoint || subscription.endpoint;
+      const p256dh = subJson.keys?.p256dh;
+      const auth = subJson.keys?.auth;
+
+      if (!endpoint || !p256dh || !auth) {
+        return {
+          ok: false,
+          message: 'تعذر قراءة مفاتيح الاشتراك من المتصفح.',
+        };
+      }
+
+      const response = await fetch('/api/push/subscribe', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          endpoint,
+          keys: { p256dh, auth },
+          deviceLabel: detectDeviceLabel(),
+        }),
+      });
+
+      const payload = (await response.json().catch(() => null)) as {
+        ok?: boolean;
+        error?: string;
+      } | null;
+
+      if (!response.ok) {
+        const errorMsg =
+          payload?.error || 'تعذر حفظ اشتراك الإشعارات على الخادم.';
+        setPushStatusMessage(errorMsg);
+        return { ok: false, message: errorMsg };
+      }
+
+      setIsDevicePushSubscribed(true);
+      setIsPushDbReady(true);
+      setPushStatusMessage(null);
+      await refreshPushStatus();
+
+      return {
+        ok: true,
+        message: 'تم تفعيل إشعارات الهاتف وربط الجهاز بنجاح.',
+      };
+    },
+    [refreshPushStatus]
+  );
+
+  const enableMobilePushNotifications = React.useCallback(async (): Promise<PushActionResult> => {
+    setIsSubscribingPush(true);
+    try {
+      const permStatus = await requestNotificationPermission();
+
+      if (permStatus === 'ios_requires_home_screen') {
+        return {
+          ok: false,
+          message:
+            'على iPhone وiPad: أضف الموقع للشاشة الرئيسية (Add to Home Screen) من Safari ثم افتحه لتفعيل الإشعارات.',
+        };
+      }
+
+      if (permStatus === 'unsupported') {
+        return {
+          ok: false,
+          message: 'هذا المتصفح أو الجهاز لا يدعم إشعارات الدفع (Web Push).',
+        };
+      }
+
+      if (permStatus === 'denied') {
+        return {
+          ok: false,
+          message:
+            'تم حظر الإشعارات في إعدادات المتصفح. يرجى السماح بالإشعارات للموقع ثم إعادة المحاولة.',
+        };
+      }
+
+      if (!isWebPushApiSupportedInBrowser()) {
+        return {
+          ok: false,
+          message:
+            'المتصفح الحالي يسمح بالتنبيهات أثناء فتح الصفحة فقط ولا يدعم PushManager في الخلفية.',
+        };
+      }
+
+      let publicKeyToUse = vapidPublicKey || process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY || null;
+      if (!publicKeyToUse) {
+        const statusRes = await fetch('/api/push/subscribe', { cache: 'no-store' });
+        if (statusRes.ok) {
+          const statusData = (await statusRes.json()) as PushServerStatusPayload;
+          publicKeyToUse = statusData.publicKey || null;
+          setIsPushServerConfigured(Boolean(statusData.isPushConfigured));
+          setIsPushDbReady(Boolean(statusData.dbReady));
+          if (publicKeyToUse) setVapidPublicKey(publicKeyToUse);
+        }
+      }
+
+      if (!publicKeyToUse) {
+        const msg =
+          'مفتاح NEXT_PUBLIC_VAPID_PUBLIC_KEY غير مضبوط بعد. تم منح إذن المتصفح المحلي، أضف مفاتيح VAPID على الخادم لتفعيل الإشعارات والهاتف مغلق.';
+        setPushStatusMessage(msg);
+        return { ok: false, message: msg };
+      }
+
+      return await syncSubscriptionToServer(publicKeyToUse);
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : 'حدث خطأ غير متوقع أثناء تفعيل إشعارات الهاتف.';
+      setPushStatusMessage(message);
+      return { ok: false, message };
+    } finally {
+      setIsSubscribingPush(false);
+    }
+  }, [requestNotificationPermission, syncSubscriptionToServer, vapidPublicKey]);
+
+  const sendTestPushNotification = React.useCallback(async (): Promise<PushActionResult> => {
+    setIsSendingTestPush(true);
+    try {
+      const currentPerm = detectDeviceNotificationStatus();
+      setNotificationStatus(currentPerm);
+
+      if (currentPerm !== 'granted') {
+        const enableRes = await enableMobilePushNotifications();
+        if (!enableRes.ok) {
+          return enableRes;
+        }
+      }
+
+      let existingSub = await getActiveBrowserPushSubscription();
+      if (!existingSub && (vapidPublicKey || process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY)) {
+        const key = vapidPublicKey || process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY || '';
+        if (key) {
+          const syncRes = await syncSubscriptionToServer(key);
+          if (!syncRes.ok) {
+            return syncRes;
+          }
+          existingSub = await getActiveBrowserPushSubscription();
+        }
+      }
+
+      const response = await fetch('/api/push/test', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          endpoint: existingSub?.endpoint,
+        }),
+      });
+
+      const payload = (await response.json().catch(() => null)) as {
+        ok?: boolean;
+        sent?: number;
+        error?: string;
+      } | null;
+
+      if (!response.ok || !payload?.ok) {
+        const errMessage =
+          payload?.error || 'تعذر إرسال الإشعار التجريبي للجهاز.';
+        await refreshPushStatus();
+        return { ok: false, message: errMessage };
+      }
+
+      await refreshPushStatus();
+      return {
+        ok: true,
+        message: 'تم إرسال الإشعار التجريبي بنجاح! تحقق من شاشة الإشعارات في جهازك.',
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        message:
+          error instanceof Error
+            ? error.message
+            : 'حدث خطأ أثناء إرسال الإشعار التجريبي.',
+      };
+    } finally {
+      setIsSendingTestPush(false);
+    }
+  }, [enableMobilePushNotifications, refreshPushStatus, syncSubscriptionToServer, vapidPublicKey]);
+
   const dismissAppointment = React.useCallback((appointmentId: string) => {
     const dateKey = activeDateRef.current;
     setDismissedIds((prev) => {
@@ -448,7 +747,7 @@ export function UpcomingAppointmentsProvider({
     [upcomingWithinHour]
   );
 
-  // Send native browser/device notifications once per appointment (id + date + time) while authenticated
+  // Send foreground browser notifications once per appointment while authenticated & open
   React.useEffect(() => {
     if (!canPollAppointments || notificationStatus !== 'granted') {
       return;
@@ -490,7 +789,8 @@ export function UpcomingAppointmentsProvider({
       void showBrowserNotification({
         title,
         body: bodyParts.join(' • '),
-        tag: `clinic-upcoming-${appointment.id}-${appointment.date}-${timeShort}`,
+        tag: `clinic-reminder-1h-${appointment.id}-${appointment.date}-${timeShort}`,
+        url: `/patients/${appointment.patientId}`,
         onClick: () => {
           router.push(`/patients/${appointment.patientId}`);
         },
@@ -522,7 +822,19 @@ export function UpcomingAppointmentsProvider({
       isLoading,
       notificationStatus,
       isRequestingNotificationPermission,
+      isSubscribingPush,
+      isSendingTestPush,
+      isDevicePushSubscribed,
+      isPushServerConfigured,
+      isPushDbReady,
+      activeDevicesCount,
+      hasCronSecretConfigured,
+      hasServiceRoleConfigured,
+      pushStatusMessage,
       requestNotificationPermission,
+      enableMobilePushNotifications,
+      sendTestPushNotification,
+      refreshPushStatus,
       dismissAppointment,
       restoreAppointment,
       dismissAllPending,
@@ -534,7 +846,19 @@ export function UpcomingAppointmentsProvider({
       isLoading,
       notificationStatus,
       isRequestingNotificationPermission,
+      isSubscribingPush,
+      isSendingTestPush,
+      isDevicePushSubscribed,
+      isPushServerConfigured,
+      isPushDbReady,
+      activeDevicesCount,
+      hasCronSecretConfigured,
+      hasServiceRoleConfigured,
+      pushStatusMessage,
       requestNotificationPermission,
+      enableMobilePushNotifications,
+      sendTestPushNotification,
+      refreshPushStatus,
       dismissAppointment,
       restoreAppointment,
       dismissAllPending,

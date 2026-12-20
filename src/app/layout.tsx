@@ -1,5 +1,5 @@
 
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import { Tajawal } from 'next/font/google'; // Using Tajawal for better Arabic support
 import './globals.css';
 import { Navbar } from '@/components/layout/Navbar';
@@ -15,11 +15,28 @@ const tajawal = Tajawal({
   variable: '--font-tajawal',
 });
 
+export const viewport: Viewport = {
+  themeColor: '#4a6cf7',
+  width: 'device-width',
+  initialScale: 1,
+};
+
 export const metadata: Metadata = {
   title: 'Clinic Management - إدارة العيادات',
   description: 'نظام إدارة المرضى والمواعيد للعيادات الطبية - Clinic Management System',
+  manifest: '/manifest.webmanifest',
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: 'default',
+    title: 'العيادة',
+  },
   icons: {
-    icon: '/favicon.ico',
+    icon: [
+      { url: '/favicon.ico' },
+      { url: '/icon.svg', type: 'image/svg+xml' },
+      { url: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' },
+    ],
+    apple: '/apple-touch-icon.png',
   },
 };
 

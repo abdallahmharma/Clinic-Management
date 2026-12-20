@@ -13,7 +13,6 @@ import {
   ChevronDown,
   Clock,
   Loader2,
-  MessageSquare,
   PlusCircle,
   RefreshCw,
   Search,
@@ -40,7 +39,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { AppointmentCard } from '@/components/appointments/AppointmentCard';
 import { AppointmentForm } from '@/components/appointments/AppointmentForm';
-import { WhatsAppConnectDialog } from '@/components/whatsapp/WhatsAppConnectDialog';
+import { MobilePushPanel } from '@/components/appointments/MobilePushPanel';
 import type { Appointment, AppointmentStatus, Patient } from '@/lib/types';
 import {
   APPOINTMENT_STATUS_OPTIONS,
@@ -133,7 +132,6 @@ export default function AppointmentsPage() {
   const [debouncedSearchTerm, setDebouncedSearchTerm] = React.useState('');
 
   const [isFormOpen, setIsFormOpen] = React.useState(false);
-  const [isWhatsAppConnectOpen, setIsWhatsAppConnectOpen] = React.useState(false);
   const [editingAppointment, setEditingAppointment] = React.useState<Appointment | null>(null);
   const [appointmentToDelete, setAppointmentToDelete] = React.useState<Appointment | null>(null);
   const [isDeleteAlertOpen, setIsDeleteAlertOpen] = React.useState(false);
@@ -659,30 +657,19 @@ export default function AppointmentsPage() {
         </div>
 
         <div className="flex flex-col-reverse md:flex-row md:items-center gap-2.5 w-full md:w-auto">
-          <div className="grid grid-cols-2 gap-2.5 w-full md:flex md:w-auto md:items-center">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setIsWhatsAppConnectOpen(true)}
-              className="h-10 w-full md:w-auto justify-center border-emerald-200 text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800"
-            >
-              <MessageSquare className="ms-2 h-4 w-4 shrink-0" />
-              <span>ربط واتساب</span>
-            </Button>
-            <Button
-              onClick={handleRefreshAll}
-              variant="outline"
-              disabled={isInitialLoading || isRefreshing || isFetchingList}
-              className="h-10 w-full md:w-auto justify-center"
-            >
-              {isInitialLoading || isRefreshing || isFetchingList ? (
-                <Loader2 className="ms-2 h-4 w-4 shrink-0 animate-spin" />
-              ) : (
-                <RefreshCw className="ms-2 h-4 w-4 shrink-0" />
-              )}
-              <span>{isRefreshing || isFetchingList ? 'جاري التحديث...' : 'تحديث'}</span>
-            </Button>
-          </div>
+          <Button
+            onClick={handleRefreshAll}
+            variant="outline"
+            disabled={isInitialLoading || isRefreshing || isFetchingList}
+            className="h-10 w-full md:w-auto justify-center"
+          >
+            {isInitialLoading || isRefreshing || isFetchingList ? (
+              <Loader2 className="ms-2 h-4 w-4 shrink-0 animate-spin" />
+            ) : (
+              <RefreshCw className="ms-2 h-4 w-4 shrink-0" />
+            )}
+            <span>{isRefreshing || isFetchingList ? 'جاري التحديث...' : 'تحديث'}</span>
+          </Button>
           <Button
             onClick={handleAddAppointment}
             size="lg"
@@ -694,6 +681,9 @@ export default function AppointmentsPage() {
           </Button>
         </div>
       </div>
+
+      {/* Mobile Web Push Activation & Test Panel */}
+      <MobilePushPanel />
 
       {/* Quick Filters + Search Bar */}
       <Card className="shadow-sm">
@@ -1177,10 +1167,6 @@ export default function AppointmentsPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-      <WhatsAppConnectDialog
-        open={isWhatsAppConnectOpen}
-        onOpenChange={setIsWhatsAppConnectOpen}
-      />
     </div>
   );
 }

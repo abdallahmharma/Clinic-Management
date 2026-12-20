@@ -20,6 +20,10 @@ import {
   normalizeAppointmentStatus,
 } from './appointment-status';
 import { getUserDisplayName } from './supabase/config';
+import {
+  clearBrowserSupabaseAuthCookies,
+  isInvalidRefreshTokenError,
+} from './supabase/auth-errors';
 
 // --- In-Memory / LocalStorage Mock Store (used when Supabase is not configured) ---
 const MOCK_PATIENTS_KEY = 'clinic_mock_patients_v1';
@@ -1486,9 +1490,21 @@ async function resolveStaffNameForNewAppointment(explicitStaffName?: string): Pr
   try {
     const {
       data: { user },
+      error,
     } = await supabase.auth.getUser();
+    if (error) {
+      if (isInvalidRefreshTokenError(error)) {
+        clearBrowserSupabaseAuthCookies();
+        await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+      }
+      return undefined;
+    }
     return getUserDisplayName(user) || undefined;
-  } catch {
+  } catch (error) {
+    if (isInvalidRefreshTokenError(error)) {
+      clearBrowserSupabaseAuthCookies();
+      await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+    }
     return undefined;
   }
 }

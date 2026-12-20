@@ -23,6 +23,24 @@ export type Json =
 export interface Database {
   public: {
     Tables: {
+      profiles: {
+        Row: {
+          id: string
+          full_name: string | null
+          role: string
+        }
+        Insert: {
+          id: string
+          full_name?: string | null
+          role?: string
+        }
+        Update: {
+          id?: string
+          full_name?: string | null
+          role?: string
+        }
+        Relationships: []
+      }
       patients: {
         Row: {
           id: string
@@ -60,6 +78,7 @@ export interface Database {
           status: string
           notes: string | null
           created_by_name?: string | null
+          reminder_1h_sent_at?: string | null
           created_at: string
         }
         Insert: {
@@ -71,6 +90,7 @@ export interface Database {
           status?: string
           notes?: string | null
           created_by_name?: string | null
+          reminder_1h_sent_at?: string | null
           created_at?: string
         }
         Update: {
@@ -82,6 +102,7 @@ export interface Database {
           status?: string
           notes?: string | null
           created_by_name?: string | null
+          reminder_1h_sent_at?: string | null
           created_at?: string
         }
         Relationships: [
@@ -92,6 +113,51 @@ export interface Database {
             referencedColumns: ["id"]
           }
         ]
+      }
+      push_subscriptions: {
+        Row: {
+          id: string
+          user_id: string | null
+          endpoint: string
+          p256dh: string
+          auth: string
+          user_agent: string | null
+          device_label: string | null
+          is_active: boolean
+          last_error: string | null
+          last_success_at: string | null
+          created_at: string
+          updated_at: string
+        }
+        Insert: {
+          id?: string
+          user_id?: string | null
+          endpoint: string
+          p256dh: string
+          auth: string
+          user_agent?: string | null
+          device_label?: string | null
+          is_active?: boolean
+          last_error?: string | null
+          last_success_at?: string | null
+          created_at?: string
+          updated_at?: string
+        }
+        Update: {
+          id?: string
+          user_id?: string | null
+          endpoint?: string
+          p256dh?: string
+          auth?: string
+          user_agent?: string | null
+          device_label?: string | null
+          is_active?: boolean
+          last_error?: string | null
+          last_success_at?: string | null
+          created_at?: string
+          updated_at?: string
+        }
+        Relationships: []
       }
       whatsapp_connections: {
         Row: {

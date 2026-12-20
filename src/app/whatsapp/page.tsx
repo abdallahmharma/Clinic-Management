@@ -1,11 +1,14 @@
-"use client";
-
 import Link from 'next/link';
-import { ArrowRight, CalendarDays, MessageSquare, Users } from 'lucide-react';
+import { ArrowRight, CalendarDays, MessageSquare, ShieldCheck, Users } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { WhatsAppConnectPanel } from '@/components/whatsapp/WhatsAppConnectPanel';
+import { requireAdminPage } from '@/lib/supabase/server';
 
-export default function WhatsAppPage() {
+export const dynamic = 'force-dynamic';
+
+export default async function WhatsAppPage() {
+  await requireAdminPage('/appointments');
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
@@ -20,6 +23,12 @@ export default function WhatsAppPage() {
         </div>
 
         <div className="flex flex-wrap gap-2 w-full md:w-auto">
+          <Button variant="outline" asChild>
+            <Link href="/admin">
+              <ShieldCheck className="ms-2 h-4 w-4" />
+              لوحة الإدارة
+            </Link>
+          </Button>
           <Button variant="outline" asChild>
             <Link href="/appointments">
               <CalendarDays className="ms-2 h-4 w-4" />

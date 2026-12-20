@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import type { Json } from '@/lib/database.types';
 import { getSupabasePublicConfig } from '@/lib/supabase/config';
-import { getAuthenticatedServerUser } from '@/lib/supabase/server';
+import { requireAdminApi } from '@/lib/supabase/server';
 import {
   DEFAULT_WHATSAPP_CONNECTION,
   getServerSupabaseClient,
@@ -48,13 +48,11 @@ export async function GET() {
     });
   }
 
-  const { supabase: authClient, user } = await getAuthenticatedServerUser();
-  if (!user) {
-    return NextResponse.json(
-      { error: 'غير مصرح. يرجى تسجيل الدخول أولاً.' },
-      { status: 401 }
-    );
+  const adminCheck = await requireAdminApi();
+  if (!adminCheck.ok) {
+    return adminCheck.response;
   }
+  const authClient = adminCheck.supabase;
 
   const client = authClient ?? getServerSupabaseClient();
   if (!client) {
@@ -129,13 +127,11 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
-  const { supabase: authClient, user } = await getAuthenticatedServerUser();
-  if (!user) {
-    return NextResponse.json(
-      { error: 'غير مصرح. يرجى تسجيل الدخول أولاً.' },
-      { status: 401 }
-    );
+  const adminCheck = await requireAdminApi();
+  if (!adminCheck.ok) {
+    return adminCheck.response;
   }
+  const authClient = adminCheck.supabase;
 
   let body: unknown;
   try {

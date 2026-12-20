@@ -14,6 +14,7 @@ import {
   Loader2,
   MessageCircle,
   RotateCcw,
+  Send,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -27,17 +28,25 @@ import {
   useUpcomingAppointments,
 } from './UpcomingAppointmentsContext';
 import { buildUpcomingHourReminderMessage } from './UpcomingAppointmentsBanner';
+import { useToast } from '@/hooks/use-toast';
 
 export function UpcomingAppointmentsBell() {
   const pathname = usePathname();
   const { user, isSigningOut } = useAuth();
+  const { toast } = useToast();
   const [open, setOpen] = React.useState(false);
   const {
     upcomingWithinHour,
     pendingNotifications,
     notificationStatus,
     isRequestingNotificationPermission,
-    requestNotificationPermission,
+    isSubscribingPush,
+    isSendingTestPush,
+    isDevicePushSubscribed,
+    isPushServerConfigured,
+    isPushDbReady,
+    enableMobilePushNotifications,
+    sendTestPushNotification,
     dismissAppointment,
     restoreAppointment,
   } = useUpcomingAppointments();
@@ -45,6 +54,32 @@ export function UpcomingAppointmentsBell() {
   if (pathname === '/login' || isSigningOut || (isSupabaseConfigured && !user)) {
     return null;
   }
+
+  const isEnablingPush = isRequestingNotificationPermission || isSubscribingPush;
+  const needsPushSync =
+    notificationStatus === 'default' ||
+    (notificationStatus === 'granted' &&
+      !isDevicePushSubscribed &&
+      isPushServerConfigured &&
+      isPushDbReady);
+
+  const handleEnablePush = async () => {
+    const res = await enableMobilePushNotifications();
+    toast({
+      title: res.ok ? 'تم التفعيل' : 'تعذر إكمال التفعيل',
+      description: res.message,
+      variant: res.ok ? 'default' : 'destructive',
+    });
+  };
+
+  const handleTestPush = async () => {
+    const res = await sendTestPushNotification();
+    toast({
+      title: res.ok ? 'تم إرسال الإشعار التجريبي' : 'فشل الإرسال التجريبي',
+      description: res.message,
+      variant: res.ok ? 'default' : 'destructive',
+    });
+  };
 
   const pendingCount = pendingNotifications.length;
   const totalHourCount = upcomingWithinHour.length;
@@ -133,24 +168,46 @@ export function UpcomingAppointmentsBell() {
             )}
           </div>
 
-          {notificationStatus === 'default' && (
+          {needsPushSync && (
             <Button
               type="button"
               size="sm"
               variant="outline"
-              onClick={() => void requestNotificationPermission()}
-              disabled={isRequestingNotificationPermission}
+              onClick={() => void handleEnablePush()}
+              disabled={isEnablingPush}
               className="h-8 w-full text-xs justify-center border-primary/30 text-primary hover:bg-primary/5"
             >
-              {isRequestingNotificationPermission ? (
+              {isEnablingPush ? (
                 <Loader2 className="ms-1.5 h-3.5 w-3.5 animate-spin" />
               ) : (
                 <BellRing className="ms-1.5 h-3.5 w-3.5" />
               )}
               <span>
-                {isRequestingNotificationPermission
+                {isEnablingPush
                   ? 'جاري طلب الإذن...'
-                  : 'تفعيل إشعارات الجهاز'}
+                  : notificationStatus === 'granted'
+                    ? 'ربط الجهاز بإشعارات الخلفية'
+                    : 'تفعيل إشعارات الجهاز'}
+              </span>
+            </Button>
+          )}
+
+          {notificationStatus === 'granted' && (
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              onClick={() => void handleTestPush()}
+              disabled={isSendingTestPush || isEnablingPush}
+              className="h-8 w-full text-xs justify-center"
+            >
+              {isSendingTestPush ? (
+                <Loader2 className="ms-1.5 h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Send className="ms-1.5 h-3.5 w-3.5" />
+              )}
+              <span>
+                {isSendingTestPush ? 'جاري الإرسال...' : 'إرسال إشعار تجريبي الآن'}
               </span>
             </Button>
           )}
